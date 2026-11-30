@@ -292,34 +292,37 @@ where
   let ixLen ← loadU64 p.ix 0
   let discriminator ← discriminatorAt p.ix
   let approved : Option UInt64 := some 0
-  if discriminator == CloseAccount.discriminator then closeAccount p approved
-  else if discriminator == ToggleState.freezeDiscriminator then toggleState p approved true
-  else if discriminator == ToggleState.thawDiscriminator then toggleState p approved false
-  else if ixLen < 9 then return none
-  else if discriminator == MintTo.discriminator then mintTo p approved none
-  else if discriminator == Burn.discriminator then burn p approved none
-  else if discriminator == Approve.discriminator then approve p approved
-  else if ixLen < 10 then return none
-  else if discriminator == MintTo.checkedDiscriminator then
-    mintTo p approved (some (← p.decimals))
-  else if discriminator == Burn.checkedDiscriminator then processBurnCheckedSigned p
-  else return none
-  return some ()
+  -- Ordered by how common the instruction is; each test costs one compute unit.
+  if discriminator == CloseAccount.discriminator then
+    return some (← closeAccount p approved)
+  if ixLen >= 9 then
+    if discriminator == MintTo.discriminator then return some (← mintTo p approved none)
+    if discriminator == Burn.discriminator then return some (← burn p approved none)
+    if discriminator == Approve.discriminator then return some (← approve p approved)
+    if ixLen >= 10 then
+      if discriminator == MintTo.checkedDiscriminator then
+        return some (← mintTo p approved (some (← p.decimals)))
+      if discriminator == Burn.checkedDiscriminator then
+        return some (← processBurnCheckedSigned p)
+  if discriminator == ToggleState.freezeDiscriminator then
+    return some (← toggleState p approved true)
+  if discriminator == ToggleState.thawDiscriminator then
+    return some (← toggleState p approved false)
+  return none
 
-/-- Exactly four accounts, none a duplicate, the fourth a signer that is not
-    `Multisig`-sized: the fourth account, and the rest as `Parsed`. -/
-@[inline] def parseFour (input : Ptr) : SolanaM (Option (Parsed × AccountView)) := do
+/-- Exactly four accounts, none a duplicate: the accounts, with the fourth as
+    `rest`, and the header of the fourth. -/
+@[inline] def parseFour (input : Ptr) : SolanaM (Option (Parsed × UInt16)) := do
   let first := Input.firstAccount input
   let second := first + accountStride (← AccountView.dataLen first)
   if (← loadU8 second ABI.accDupOffset) != ABI.nonDupMarker then return none
   let third := second + accountStride (← AccountView.dataLen second)
   if (← loadU8 third ABI.accDupOffset) != ABI.nonDupMarker then return none
   let fourth := third + accountStride (← AccountView.dataLen third)
-  if (← loadU16 fourth ABI.accDupOffset) != signedNonDupHeader then return none
-  let fourthLen ← AccountView.dataLen fourth
-  if fourthLen == Multisig.size then return none
-  let ix := fourth + accountStride fourthLen
-  return some ({ input, second, third, rest := fourth, ix }, fourth)
+  let header ← loadU16 fourth ABI.accDupOffset
+  if header.toUInt8 != ABI.nonDupMarker then return none
+  let ix := fourth + accountStride (← AccountView.dataLen fourth)
+  return some ({ input, second, third, rest := fourth, ix }, header)
 
 /-- Exactly two accounts, the second not a duplicate: the address of the second
     and of the instruction-data length. -/
@@ -364,23 +367,34 @@ where
     return ← Transfer.process ctx Transfer.selfFrameKnown
   processGeneral input
 
+/-- The general instances for accounts already located, reached without walking the
+    input again. Outlined so that its callers end in a single tail call. -/
+@[noinline] def dispatchParsed (p : Parsed) : SolanaM Unit := dispatch p
+
+/-- A checked transfer to the source itself. -/
 @[noinline] def processCheckedSelfTransfer (input : Ptr) : SolanaM Unit := do
   if let some (ctx, check) ← Transfer.parseCheckedSelfFrame input then
     return ← Transfer.process ctx Transfer.selfFrameKnown (some check)
   processGeneral input
 
-/-- `ApproveChecked` among four distinct accounts whose fourth signed. -/
-@[noinline] def processFourDistinct (input : Ptr) : SolanaM Unit := do
-  if let some (p, authority) ← parseFour input then
-    if (← discriminatorAt p.ix) == Approve.checkedDiscriminator && (← loadU64 p.ix 0) >= 10 then
-      return ← Approve.process {
-        amount    := ← p.amount
-        source    := p.first
-        delegate  := p.third
-        authority
-        verdict   := some 0
-      } (some { mint := p.second, decimals := ← p.decimals })
-  processGeneral input
+/-- Four accounts that are not the usual `TransferChecked`. If they are distinct:
+    `ApproveChecked` with a signing authority, inlined here as the one common case,
+    or else the general instances, reached without walking the input again. -/
+@[noinline] def processFour (input : Ptr) : SolanaM Unit := do
+  if let some (p, header) ← parseFour input then
+    if header == signedNonDupHeader then
+      if (← AccountView.dataLen p.rest) != Multisig.size then
+        if (← discriminatorAt p.ix) == Approve.checkedDiscriminator then
+          if (← loadU64 p.ix 0) >= 10 then
+            return ← Approve.process {
+              amount    := ← p.amount
+              source    := p.first
+              delegate  := p.third
+              authority := p.rest
+              verdict   := some 0
+            } (some { mint := p.second, decimals := ← p.decimals })
+    return ← dispatchParsed p
+  processCheckedSelfTransfer input
 
 /-- The common shapes are recognized by the number of accounts and handled inline;
     everything else is passed on by a tail call. -/
@@ -393,18 +407,13 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
       if !signed then
         return ← processThreeUnsigned parsed
       if let some () ← dispatchThree parsed then return
-      processGeneral input
-    else if (← loadU8 input TransferFrame.destination) == 0 then
-      processSelfTransfer input
+      dispatchParsed parsed
     else
-      processGeneral input
+      processSelfTransfer input
   else if numAccounts == 4 then
     if let some (ctx, check) ← Transfer.parseCheckedFrame input then
       return ← Transfer.process ctx Transfer.frameKnown (some check)
-    if (← loadU8 input TransferCheckedFrame.destination) == 0 then
-      processCheckedSelfTransfer input
-    else
-      processFourDistinct input
+    processFour input
   else if numAccounts == 2 then
     if let some (second, ix) ← parseTwo input then
       if let some () ← dispatchTwo (Input.firstAccount input) second ix then return

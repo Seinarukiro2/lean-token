@@ -13,9 +13,9 @@ LiteSVM.
 
 ## Results
 
-The instructions are run through 270 scenarios in LiteSVM against the `p-token`
+The instructions are run through 271 scenarios in LiteSVM against the `p-token`
 binary. Both programs start from byte-identical accounts and must end with the
-same error, or with the same lamports and data in every account. All 270 agree,
+same error, or with the same lamports and data in every account. All 271 agree,
 with the intended difference described below.
 
 The usual shape of each instruction, with distinct accounts and one signer:
@@ -24,26 +24,26 @@ The usual shape of each instruction, with distinct accounts and one signer:
 |---|---:|---:|
 | `Transfer` | **67 CU** | 76 CU |
 | `TransferChecked` | **89 CU** | 105 CU |
-| `MintTo` | **89 CU** | 119 CU |
-| `MintToChecked` | **96 CU** | 161 CU |
-| `Burn` | **108 CU** | 123 CU |
-| `BurnChecked` | **117 CU** | 126 CU |
-| `Approve` | **75 CU** | 126 CU |
-| `ApproveChecked` | **93 CU** | 163 CU |
-| `Revoke` | **64 CU** | 108 CU |
-| `SetAuthority`, account owner | **87 CU** | 123 CU |
-| `FreezeAccount` | **80 CU** | 145 CU |
-| `ThawAccount` | **81 CU** | 141 CU |
+| `MintTo` | **87 CU** | 119 CU |
+| `MintToChecked` | **94 CU** | 161 CU |
+| `Burn` | **106 CU** | 123 CU |
+| `BurnChecked` | **123 CU** | 126 CU |
+| `Approve` | **73 CU** | 126 CU |
+| `ApproveChecked` | **110 CU** | 163 CU |
+| `Revoke` | **63 CU** | 108 CU |
+| `SetAuthority`, account owner | **86 CU** | 123 CU |
+| `FreezeAccount` | **81 CU** | 145 CU |
+| `ThawAccount` | **82 CU** | 141 CU |
 | `CloseAccount` | **87 CU** | 118 CU |
-| `InitializeMint2` | **181 CU** | 201 CU |
-| `InitializeAccount3` | **222 CU** | 235 CU |
+| `InitializeMint2` | **180 CU** | 201 CU |
+| `InitializeAccount3` | **221 CU** | 235 CU |
 
 Some less common shapes have a loop-free path of their own:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` to the same account | **75 CU** | 124 CU |
-| `TransferChecked` to the same account | **91 CU** | 158 CU |
+| `Transfer` to the same account | **73 CU** | 124 CU |
+| `TransferChecked` to the same account | **108 CU** | 158 CU |
 | `Burn` from a system-owned account, unsigned | **104 CU** | 107 CU |
 | `CloseAccount` of a system-owned account, unsigned | **96 CU** | 118 CU |
 
@@ -51,14 +51,14 @@ Everything else goes through a general account walk and is slower than `p-token`
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` with an extra account | 194 CU | **139 CU** |
-| `Transfer`, authority is also the source | 192 CU | **134 CU** |
+| `Transfer` with an extra account | 171 CU | **139 CU** |
+| `Transfer`, authority is also the source | 198 CU | **134 CU** |
 | `TransferChecked` with an extra account | 226 CU | **158 CU** |
 | `Transfer`, multisig 2 of 3 | 383 CU | **313 CU** |
 | `MintTo`, multisig 2 of 3 | 355 CU | **282 CU** |
 | `CloseAccount`, multisig 2 of 3 | 352 CU | **269 CU** |
 
-Of the 101 scenarios that succeed, `lean-token` is cheaper in 70 and dearer in 31:
+Of the 101 scenarios that succeed, `lean-token` is cheaper in 72 and dearer in 29:
 all 17 multisig scenarios, and inputs with a surplus account or with one account
 in two roles.
 

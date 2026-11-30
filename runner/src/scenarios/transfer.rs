@@ -262,7 +262,16 @@ fn aliased() -> Vec<Scenario> {
         scenario.metas[1].is_signer = true;
         scenario
     };
-    vec![source_is_authority, destination_is_authority]
+    // A short input: the smallest first account, repeated in every other position.
+    let one_small_account = {
+        let key = Keypair::new();
+        let mut scenario = Transfer::new().build("one empty account in all three positions");
+        scenario.accounts = vec![super::wallet(key.pubkey())];
+        scenario.metas = vec![AccountMeta::new(key.pubkey(), true); 3];
+        scenario.signers = vec![key];
+        scenario
+    };
+    vec![source_is_authority, destination_is_authority, one_small_account]
 }
 
 pub fn all() -> Vec<Scenario> {
