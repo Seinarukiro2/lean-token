@@ -1,4 +1,4 @@
-import LeanToken.Program
+import LeanToken.Proofs.Basic
 import Std.Tactic.BVDecide
 
 open LeanSVM
@@ -23,13 +23,6 @@ def amount (input : Ptr) (s : SvmState) : UInt64 := s.readU64 (ix input s + 9)
 
 def balancePtr (acc : AccountView) : Ptr := fieldPtr acc TokenAccount.amount
 def balance (acc : AccountView) (s : SvmState) : UInt64 := s.readU64 (balancePtr acc)
-
-def KeyEq (s : SvmState) (a b : Ptr) : Prop :=
-  s.readU64 (a + 0) = s.readU64 (b + 0) ∧ s.readU64 (a + 8) = s.readU64 (b + 8) ∧
-  s.readU64 (a + 16) = s.readU64 (b + 16) ∧ s.readU64 (a + 24) = s.readU64 (b + 24)
-
-instance (s : SvmState) (a b : Ptr) : Decidable (KeyEq s a b) := by
-  unfold KeyEq; infer_instance
 
 /-- The accounts and data have the shape `parseFrame` recognizes. In particular the
     authority is not a duplicate and signed. -/
@@ -82,10 +75,6 @@ end Spec
 open Spec
 
 /-! ## Lemmas -/
-
-theorem ite_run {α : Type} (c : Prop) [Decidable c] (a b : SolanaM α) (s : SvmState) :
-    (if c then a else b) s = if c then a s else b s := by
-  split <;> rfl
 
 /-- Adding a non-zero amount without wrapping strictly grows a balance. -/
 theorem not_add_le_self (y a : UInt64) (hy : y ≤ y + a) (ha : a ≠ 0) : ¬ y + a ≤ y := by

@@ -103,50 +103,61 @@ on top of upstream.
 
 ## What is proved
 
-Three files prove what the program's entrypoint does with a `Transfer` in its usual
-shape: three accounts, the source and the destination distinct token accounts,
-and an authority that signed and is not a multisig (`Spec.FrameOk`).
+For three instructions in their usual shape, the proofs state what the program's
+entrypoint does with every input: the error it fails with, or the machine state it
+leaves. Each `entrypoint_usual` says that the entrypoint returns exactly the
+`Spec.outcome` defined beside it, and each `Spec.refusal` lists what is refused
+before anything is written, in the order `spl-token` reports it.
 
-[`LeanToken/Proofs/TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean):
+**`Transfer`**, between two distinct token accounts, by an authority that signed and
+is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
+[`TransferOutcome.lean`](LeanToken/Proofs/TransferOutcome.lean),
+[`Transfer.lean`](LeanToken/Proofs/Transfer.lean)):
 
-- **`entrypoint_usual`**: for every such input the entrypoint returns exactly
-  `Spec.outcome`, error or resulting machine state. `Spec.outcome` says that a
-  transfer is refused, or else paid for and settled:
-  - the delegate pays with its allowance, and is removed once nothing is left of
-    it; the owner pays nothing;
-  - a destination balance that would wrap around is an overflow;
-  - a transfer of nothing writes no more, and requires that the program owns both
-    accounts;
-  - otherwise the amount moves between the balances, and for wrapped SOL so do the
-    lamports behind it, unless a lamport balance would wrap around.
+- `entrypoint_usual`: the transfer is refused, or paid for and settled. The delegate
+  pays with its allowance and is removed once nothing is left of it. A destination
+  balance that would wrap around is an overflow. A transfer of nothing writes no
+  more, and requires that the program owns both accounts. Otherwise the amount
+  moves between the balances, and for wrapped SOL so do the lamports behind it.
+- `entrypoint_refused`: a refused transfer fails with exactly that error and writes
+  nothing.
+- `entrypoint_plain_conserves`: a transfer by the owner that succeeds preserves the
+  sum of the two balances as natural numbers.
 
-[`LeanToken/Proofs/TransferOutcome.lean`](LeanToken/Proofs/TransferOutcome.lean):
+**`MintTo`**, by an authority that signed and is not a multisig
+([`MintTo.lean`](LeanToken/Proofs/MintTo.lean)):
 
-- **`entrypoint_refused`**: a transfer that `Spec.refusal` refuses fails with exactly
-  that error and writes nothing. `Spec.refusal` gives the first of these, in the
-  order `spl-token` reports them: the source or the destination is not an
-  initialized token account, or is frozen; the source holds less than the amount;
-  the mints differ; the authority is the delegate and its allowance is too small;
-  the authority is neither the delegate nor the owner.
-- **`entrypoint_by_owner`**: the same outcome spelled out for the owner, tokens that
-  are not wrapped SOL and a non-zero amount: refused, an overflow with nothing
-  written, or the amount moved and nothing else changed.
+- `entrypoint_usual`: minting is refused; or fails with an overflow, because the
+  supply or the destination balance would wrap around; or, for an amount of zero,
+  writes nothing and requires that the program owns both accounts; or adds the
+  amount to the supply and to the balance.
+- `entrypoint_usual_mints`: minting that succeeds adds the amount to the supply and
+  to the destination balance as natural numbers.
 
-[`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean):
+**`Burn`**, by an authority that signed and is not a multisig
+([`Burn.lean`](LeanToken/Proofs/Burn.lean)):
 
-- **`entrypoint_plain_conserves`**: a transfer by the owner that succeeds preserves
-  the sum of the two balances as natural numbers.
-- **`parseFrame_eq`**: recognizing the usual shape never writes, never fails, and
-  succeeds exactly when `Spec.FrameOk` holds.
+- `entrypoint_usual`: burning is refused; or paid for, by the delegate with its
+  allowance and by nobody if the account is ownerless, and then fails with an
+  overflow if the amount exceeds the supply, or for an amount of zero writes no
+  more and requires that the program owns both accounts, or takes the amount off
+  the balance and off the supply.
+- `entrypoint_usual_burns`: burning that succeeds, and that no delegate paid for,
+  takes the amount off the supply and off the source balance as natural numbers.
 
-`Spec.outcome` describes the state after the delegate has paid by what the
-transfer then reads from it. That those writes leave the balances and the lamports
-alone, which are elsewhere in the two accounts, is not proved yet; nor is
+Together `entrypoint_usual_mints` and `entrypoint_usual_burns` say that on these
+paths the supply moves by exactly what the balance does: the gap between a mint's
+supply and its tokens stays what it was.
+
+Where a delegate pays, the outcome describes the state after its payment by what
+the instruction then reads from it. That this payment leaves balances, supply and
+lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
 conservation for a delegate or for wrapped SOL.
 
-Nothing else is proved: not the other twenty-seven instructions, and no other shape
-of input to `Transfer`: a transfer to the source itself, a multisig, an unsigned
-authority, extra accounts. Those are covered by the differential scenarios only.
+Nothing else is proved: not the other twenty-five instructions, not the checked
+forms of these three, and no other shape of input: an account in two roles, a
+multisig, an unsigned authority, extra accounts, `Batch`. Those are covered by the
+differential scenarios only.
 
 ### Assumptions
 
@@ -154,10 +165,10 @@ authority, extra accounts. Those are covered by the differential scenarios only.
   That `lean-svm` compiles them faithfully to sBPF is assumed, not proved here.
 - The Solana runtime rejects writes to accounts the program does not own.
   The program relies on this exactly as `p-token` does.
-- `entrypoint_usual`, `entrypoint_refused` and `entrypoint_by_owner` depend on Lean's
-  three standard axioms only. `entrypoint_plain_conserves` also inherits the
-  `bv_decide` axioms of `lean-svm`'s memory lemmas, which trust Lean's compiled
-  SAT-certificate checker.
+- Every `entrypoint_usual` and `entrypoint_refused` depends on Lean's three standard
+  axioms only. The three theorems about natural numbers also inherit the
+  `bv_decide` axioms, their own and those of `lean-svm`'s memory lemmas, which trust
+  Lean's compiled SAT-certificate checker.
 
 ## Layout
 
