@@ -1,5 +1,5 @@
 use {
-    super::{AccountSpec, Expect, Owner, Scenario, SYSTEM_PROGRAM_ID},
+    super::{AccountSpec, Expect, Owner, Scenario, RENT_SYSVAR_ID, SYSTEM_PROGRAM_ID},
     crate::state::{rent_exempt, Mint},
     solana_address::Address,
     solana_instruction::account_meta::AccountMeta,
@@ -74,5 +74,32 @@ pub fn all() -> Vec<Scenario> {
         plain("two extra accounts").edit(|s| s.metas.extend([extra(), extra()])),
         plain("mint of another program")
             .edit(|s| s.accounts[0].1.owner = Owner::Other(SYSTEM_PROGRAM_ID)),
+    ]
+}
+
+/// `InitializeMint`: the same, with the rent sysvar passed as an account.
+fn with_sysvar(name: &'static str) -> Scenario {
+    plain(name).edit(|s| {
+        s.data[0] = 0;
+        s.metas.push(AccountMeta::new_readonly(RENT_SYSVAR_ID, false));
+    })
+}
+
+pub fn legacy() -> Vec<Scenario> {
+    vec![
+        with_sysvar("initialize"),
+        with_sysvar("one lamport short of rent exempt")
+            .edit(|s| s.accounts[0].1.lamports = MINIMUM - 1),
+        with_sysvar("rent threshold of 2.0").with_threshold_two(),
+        with_sysvar("already initialized").edit(|s| s.accounts[0].1.data[45] = 1),
+        with_sysvar("another account in place of the sysvar")
+            .edit(|s| s.metas[1] = AccountMeta::new_readonly(Address::new_unique(), false)),
+        with_sysvar("the mint in place of the sysvar").edit(|s| s.metas[1] = s.metas[0].clone()),
+        with_sysvar("no sysvar account").edit(|s| {
+            s.metas.pop();
+        }),
+        with_sysvar("truncated data").edit(|s| s.data.truncate(34)),
+        with_sysvar("one extra account")
+            .edit(|s| s.metas.push(AccountMeta::new_readonly(Address::new_unique(), false))),
     ]
 }

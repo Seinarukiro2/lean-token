@@ -50,12 +50,25 @@ structure MintCheck where
 @[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
   requireKeyEq (AccountView.ownerPtr acc) (← programIdAfter ix) Err.incorrectProgramId
 
+/-- Where an instruction takes the rent parameters from: the sysvar account it was
+    passed, or with `none` the syscall. -/
+abbrev RentSource := Option AccountView
+
 /-- Lamports an account of `dataLen` bytes needs to be rent exempt. The sysvar
     carries the exemption threshold as an `f64`; only its two values in use, 2.0 and
-    1.0, are supported. -/
-@[inline] def rentExemptMinimum (dataLen : UInt64) : SolanaM UInt64 := do
-  let rent ← stackAlloc Rent.size
-  let _ ← getRent rent
+    1.0, are supported. An account passed as the sysvar must be the sysvar. -/
+@[inline] def rentExemptMinimum (dataLen : UInt64) (source : RentSource := none) :
+    SolanaM UInt64 := do
+  let rent ← match source with
+    | none => do
+      let buffer ← stackAlloc Rent.size
+      let _ ← getRent buffer
+      pure buffer
+    | some account => do
+      SolanaM.require
+        (← keyIs (AccountView.keyPtr account) RentId.limb0 RentId.limb1 RentId.limb2 RentId.limb3)
+        Err.invalidArgument
+      pure (AccountView.dataPtr account)
   let base := (Rent.storageOverhead + dataLen) * (← loadU64 rent Rent.lamportsPerByte)
   let threshold ← loadU64 rent Rent.threshold
   if threshold == Rent.thresholdTwo then return base * 2

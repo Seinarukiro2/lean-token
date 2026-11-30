@@ -14,6 +14,8 @@ namespace TokenError
   abbrev ownerMismatch        : UInt64 := 4
   abbrev fixedSupply          : UInt64 := 5
   abbrev alreadyInUse         : UInt64 := 6
+  abbrev invalidNumberOfProvidedSigners : UInt64 := 7
+  abbrev invalidNumberOfRequiredSigners : UInt64 := 8
   abbrev nativeNotSupported   : UInt64 := 10
   abbrev nonNativeHasBalance  : UInt64 := 11
   abbrev invalidInstruction   : UInt64 := 12
@@ -23,6 +25,7 @@ namespace TokenError
   abbrev mintCannotFreeze     : UInt64 := 16
   abbrev accountFrozen        : UInt64 := 17
   abbrev mintDecimalsMismatch : UInt64 := 18
+  abbrev nonNativeNotSupported : UInt64 := 19
 end TokenError
 
 @[inline] def fieldPtr (acc : AccountView) (field : UInt64) : Ptr :=

@@ -5,17 +5,15 @@ An SPL Token program written in Lean 4, compiled to Solana sBPF v3 by
 Lean and checked against [`p-token`](https://github.com/solana-program/token) in
 LiteSVM.
 
-> **Status: early.** Fifteen instructions are implemented: `Transfer`,
-> `TransferChecked`, `MintTo`, `MintToChecked`, `Burn`, `BurnChecked`, `Approve`,
-> `ApproveChecked`, `Revoke`, `SetAuthority`, `FreezeAccount`, `ThawAccount`,
-> `CloseAccount`, `InitializeMint2` and `InitializeAccount3`. Every other
-> instruction is rejected. Not audited. Do not deploy.
+> **Status: early.** Twenty-four instructions are implemented. Four are not, and
+> are rejected: `Batch`, `GetAccountDataSize`, `AmountToUiAmount` and
+> `UiAmountToAmount`. Not audited. Do not deploy.
 
 ## Results
 
-The instructions are run through 271 scenarios in LiteSVM against the `p-token`
+The instructions are run through 385 scenarios in LiteSVM against the `p-token`
 binary. Both programs start from byte-identical accounts and must end with the
-same error, or with the same lamports and data in every account. All 271 agree,
+same error, or with the same lamports and data in every account. All 385 agree,
 with the intended difference described below.
 
 The usual shape of each instruction, with distinct accounts and one signer:
@@ -35,8 +33,15 @@ The usual shape of each instruction, with distinct accounts and one signer:
 | `FreezeAccount` | **81 CU** | 145 CU |
 | `ThawAccount` | **82 CU** | 141 CU |
 | `CloseAccount` | **87 CU** | 118 CU |
-| `InitializeMint2` | **180 CU** | 201 CU |
-| `InitializeAccount3` | **221 CU** | 235 CU |
+| `InitializeMint2` | **181 CU** | 201 CU |
+| `InitializeAccount3` | **222 CU** | 235 CU |
+| `InitializeMint` | **83 CU** | 87 CU |
+| `InitializeAccount` | **141 CU** | 150 CU |
+| `InitializeAccount2` | **161 CU** | 168 CU |
+| `InitializeImmutableOwner` | **24 CU** | 38 CU |
+| `SyncNative` | **188 CU** | 201 CU |
+| `UnwrapLamports` | **105 CU** | 139 CU |
+| `WithdrawExcessLamports` | **223 CU** | 274 CU |
 
 Some less common shapes have a loop-free path of their own:
 
@@ -57,10 +62,12 @@ Everything else goes through a general account walk and is slower than `p-token`
 | `Transfer`, multisig 2 of 3 | 383 CU | **313 CU** |
 | `MintTo`, multisig 2 of 3 | 355 CU | **282 CU** |
 | `CloseAccount`, multisig 2 of 3 | 352 CU | **269 CU** |
+| `InitializeMultisig2`, 2 of 3 | 342 CU | **304 CU** |
+| `InitializeMultisig`, 2 of 3 | 259 CU | **189 CU** |
 
-Of the 101 scenarios that succeed, `lean-token` is cheaper in 72 and dearer in 29:
-all 17 multisig scenarios, and inputs with a surplus account or with one account
-in two roles.
+Of the 152 scenarios that succeed, `lean-token` is cheaper in 101 and dearer in 51:
+every multisig scenario, both instructions that create a multisig, and inputs with
+a surplus account or with one account in two roles.
 
 Rejected instructions mostly cost less than in `p-token`, but most of that gap is
 `p-token` logging the error message, which `lean-token` does not do.
@@ -71,8 +78,8 @@ balance or the supply around `u64`: a transfer or mint into a balance near
 the supply invariant to make such states unreachable.
 
 **Rent.** The rent sysvar carries its exemption threshold as an `f64`. Only the two
-values in use, 1.0 and 2.0, are supported; any other makes the initialize
-instructions fail. Both are covered by scenarios.
+values in use, 1.0 and 2.0, are supported; any other makes the instructions that
+need the rent-exempt minimum fail. Both are covered by scenarios.
 
 **Compiler.** `lean-token` builds against a
 [fork of `lean-svm`](https://github.com/Seinarukiro2/lean-svm/tree/sol-get-rent-sysvar)
@@ -95,7 +102,7 @@ A *plain* transfer (`Spec.Plain`) is three accounts carrying a non-zero, covered
 amount between two initialized token accounts of the same mint, signed by the
 source's owner, with no delegate acting and no wrapped SOL.
 
-Nothing else is proved yet: not the other fourteen instructions, and not delegated,
+Nothing else is proved yet: not the other twenty-three instructions, and not delegated,
 wrapped-SOL, multisig, self- or zero-amount transfers, or rejected ones. Those are
 covered by the differential scenarios only.
 

@@ -3,6 +3,8 @@ mod burn;
 mod close_account;
 mod initialize_account;
 mod initialize_mint;
+mod initialize_multisig;
+mod native;
 mod mint_to;
 mod set_authority;
 mod toggle_state;
@@ -115,6 +117,18 @@ impl MultisigSetup {
             record,
             present: present.iter().map(|(k, signs)| (k.insecure_clone(), *signs)).collect(),
         }
+    }
+
+    /// A copy of the multisig account as it will be created.
+    pub fn account(&self) -> (Address, AccountSpec) {
+        (
+            self.address,
+            AccountSpec {
+                lamports: self.spec.lamports,
+                data: self.spec.data.clone(),
+                owner: self.spec.owner,
+            },
+        )
     }
 
     pub fn owned_by(mut self, owner: Owner) -> Self {
@@ -243,5 +257,12 @@ pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
         ("SetAuthority", set_authority::all()),
         ("InitializeMint2", initialize_mint::all()),
         ("InitializeAccount3", initialize_account::all()),
+        ("InitializeMint", initialize_mint::legacy()),
+        ("InitializeAccount, InitializeAccount2", initialize_account::legacy()),
+        ("InitializeImmutableOwner", initialize_account::immutable_owner()),
+        ("InitializeMultisig, InitializeMultisig2", initialize_multisig::all()),
+        ("SyncNative", native::sync_native()),
+        ("UnwrapLamports", native::unwrap_lamports()),
+        ("WithdrawExcessLamports", native::withdraw_excess_lamports()),
     ]
 }

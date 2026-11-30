@@ -7,6 +7,8 @@ import LeanToken.Instruction.ToggleState
 import LeanToken.Instruction.SetAuthority
 import LeanToken.Instruction.InitializeAccount
 import LeanToken.Instruction.InitializeMint
+import LeanToken.Instruction.InitializeMultisig
+import LeanToken.Instruction.Native
 
 open LeanSVM
 
@@ -203,30 +205,98 @@ end Parsed
   toggleState p (← p.verdict p.third 3) false
 
 @[noinline] def processInitializeMint (p : Parsed) : SolanaM Unit := do
-  InitializeMint.process p.first p.ix ((← Input.numAccounts p.input) >= 1)
+  InitializeMint.requireData p.ix
+  p.requireAccounts 2
+  InitializeMint.process p.first p.ix (some p.second)
+
+@[noinline] def processInitializeMint2 (p : Parsed) : SolanaM Unit := do
+  InitializeMint.requireData p.ix
+  p.requireAccounts 1
+  InitializeMint.process p.first p.ix none
 
 @[noinline] def processInitializeAccount (p : Parsed) : SolanaM Unit := do
-  InitializeAccount.process p.first p.second p.ix ((← Input.numAccounts p.input) >= 2)
+  p.requireAccounts 4
+  InitializeAccount.process p.first p.second (AccountView.keyPtr p.third) p.ix (some (← p.fourth))
 
-/-- Dispatch to the general instance of each instruction. -/
+@[noinline] def processInitializeAccount2 (p : Parsed) : SolanaM Unit := do
+  p.requireData InitializeAccount.Data.minLength
+  p.requireAccounts 3
+  InitializeAccount.process p.first p.second (p.ix + InitializeAccount.Data.owner) p.ix
+    (some p.third)
+
+@[noinline] def processInitializeAccount3 (p : Parsed) : SolanaM Unit := do
+  p.requireData InitializeAccount.Data.minLength
+  p.requireAccounts 2
+  InitializeAccount.process p.first p.second (p.ix + InitializeAccount.Data.owner) p.ix none
+
+@[noinline] def processInitializeImmutableOwner (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 1
+  InitializeImmutableOwner.process p.first
+
+@[noinline] def processInitializeMultisig (p : Parsed) : SolanaM Unit := do
+  p.requireData 2
+  p.requireAccounts 2
+  InitializeMultisig.process p.input p.ix (some p.second) 2
+
+@[noinline] def processInitializeMultisig2 (p : Parsed) : SolanaM Unit := do
+  p.requireData 2
+  p.requireAccounts 1
+  InitializeMultisig.process p.input p.ix none 1
+
+@[noinline] def processSyncNative (p : Parsed) : SolanaM Unit := do
+  let numAccounts ← Input.numAccounts p.input
+  SolanaM.require (numAccounts >= 1) Err.notEnoughAccountKeys
+  SyncNative.process p.first p.ix (if numAccounts >= 2 then some p.second else none)
+
+@[noinline] def processUnwrapLamports (p : Parsed) : SolanaM Unit := do
+  UnwrapLamports.requireData p.ix
+  p.requireAccounts 3
+  UnwrapLamports.process {
+    source      := p.first
+    destination := p.second
+    authority   := p.third
+    ix          := p.ix
+    verdict     := ← p.verdict p.third 3 }
+
+@[noinline] def processWithdrawExcessLamports (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 3
+  WithdrawExcessLamports.process {
+    source      := p.first
+    destination := p.second
+    authority   := p.third
+    verdict     := ← p.verdict p.third 3 }
+
+/-- Dispatch to the general instance of each instruction. Splits the discriminators
+    into ranges first, so that none takes more than a few comparisons. -/
 @[inline] def dispatch (p : Parsed) : SolanaM Unit := do
   p.requireData 1
-  let discriminator ← loadU8 p.ix 8
-  if discriminator == Transfer.discriminator then processTransfer p
-  else if discriminator == Transfer.checkedDiscriminator then processTransferChecked p
-  else if discriminator == MintTo.discriminator then processMintTo p
-  else if discriminator == Burn.discriminator then processBurn p
-  else if discriminator == CloseAccount.discriminator then processCloseAccount p
-  else if discriminator == InitializeAccount.discriminator then processInitializeAccount p
-  else if discriminator == InitializeMint.discriminator then processInitializeMint p
-  else if discriminator == Approve.discriminator then processApprove p
-  else if discriminator == Approve.checkedDiscriminator then processApproveChecked p
-  else if discriminator == Revoke.discriminator then processRevoke p
-  else if discriminator == SetAuthority.discriminator then processSetAuthority p
-  else if discriminator == MintTo.checkedDiscriminator then processMintToChecked p
-  else if discriminator == Burn.checkedDiscriminator then processBurnChecked p
-  else if discriminator == ToggleState.freezeDiscriminator then processFreeze p
-  else if discriminator == ToggleState.thawDiscriminator then processThaw p
+  let d ← loadU8 p.ix 8
+  if d <= 9 then
+    if d == Transfer.discriminator then processTransfer p
+    else if d == MintTo.discriminator then processMintTo p
+    else if d == Burn.discriminator then processBurn p
+    else if d == CloseAccount.discriminator then processCloseAccount p
+    else if d == Approve.discriminator then processApprove p
+    else if d == Revoke.discriminator then processRevoke p
+    else if d == SetAuthority.discriminator then processSetAuthority p
+    else if d == InitializeAccount.discriminator then processInitializeAccount p
+    else if d == InitializeMint.discriminator then processInitializeMint p
+    else processInitializeMultisig p -- 2, the only one left of 0 to 9
+  else if d <= 16 then
+    if d == Transfer.checkedDiscriminator then processTransferChecked p
+    else if d == Approve.checkedDiscriminator then processApproveChecked p
+    else if d == MintTo.checkedDiscriminator then processMintToChecked p
+    else if d == Burn.checkedDiscriminator then processBurnChecked p
+    else if d == ToggleState.freezeDiscriminator then processFreeze p
+    else if d == ToggleState.thawDiscriminator then processThaw p
+    else processInitializeAccount2 p -- 16, the only one left of 10 to 16
+  else if d == InitializeAccount.discriminator3 then processInitializeAccount3 p
+  else if d == InitializeMint.discriminator2 then processInitializeMint2 p
+  else if d == SyncNative.discriminator then processSyncNative p
+  else if d == InitializeMultisig.discriminator2 then processInitializeMultisig2 p
+  else if d == InitializeImmutableOwner.discriminator then processInitializeImmutableOwner p
+  else if d == UnwrapLamports.discriminator then processUnwrapLamports p
+  else if d == WithdrawExcessLamports.discriminator then processWithdrawExcessLamports p
   else SolanaM.fail TokenError.invalidInstruction
 
 /-- Walk an input with at least three accounts and dispatch. -/
@@ -285,6 +355,23 @@ where
 @[noinline] def processBurnCheckedSigned (p : Parsed) : SolanaM Unit := do
   burn p (some 0) (some (← p.decimals))
 
+/-- Instances for accounts already located and an authority that has approved.
+    Outlined: they are less common, and the entrypoint must stay small. -/
+@[noinline] def processUnwrapLamportsSigned (p : Parsed) : SolanaM Unit := do
+  UnwrapLamports.process {
+    source      := p.first
+    destination := p.second
+    authority   := p.third
+    ix          := p.ix
+    verdict     := some 0 }
+
+@[noinline] def processWithdrawExcessLamportsSigned (p : Parsed) : SolanaM Unit := do
+  WithdrawExcessLamports.process {
+    source      := p.first
+    destination := p.second
+    authority   := p.third
+    verdict     := some 0 }
+
 /-- Three accounts whose third signed, and so approved: the inlined instances, by
     discriminator. `none` if the instruction is not one of them or its data is too
     short. -/
@@ -308,6 +395,10 @@ where
     return some (← toggleState p approved true)
   if discriminator == ToggleState.thawDiscriminator then
     return some (← toggleState p approved false)
+  if discriminator == UnwrapLamports.discriminator then
+    return some (← processUnwrapLamportsSigned p)
+  if discriminator == WithdrawExcessLamports.discriminator then
+    return some (← processWithdrawExcessLamportsSigned p)
   return none
 
 /-- Exactly four accounts, none a duplicate: the accounts, with the fourth as
@@ -332,40 +423,44 @@ where
   if (← loadU8 second ABI.accDupOffset) != ABI.nonDupMarker then return none
   return some (second, second + accountStride (← AccountView.dataLen second))
 
-/-- Two accounts: `InitializeAccount3`, or an instruction whose authority is the
-    second account and has approved. -/
+@[noinline] def processSyncNativeAlone (account : AccountView) (ix : Ptr) : SolanaM Unit :=
+  SyncNative.process account ix none
+
+/-- Whether the account signed, is not a duplicate and is not `Multisig`-sized: as an
+    authority, it has then approved. -/
+@[inline] def hasApproved (authority : AccountView) : SolanaM Bool := do
+  if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return false
+  return (← AccountView.dataLen authority) != Multisig.size
+
+/-- Two accounts: the initialize instructions that take two, or an instruction whose
+    authority is the second account and has approved. -/
 @[inline] def dispatchTwo (first second : AccountView) (ix : Ptr) : SolanaM (Option Unit) := do
   let discriminator ← discriminatorAt ix
-  if discriminator == InitializeAccount.discriminator then
-    InitializeAccount.process first second ix true
+  if discriminator == InitializeAccount.discriminator3 then
+    if (← loadU64 ix 0) < InitializeAccount.Data.minLength then return none
+    InitializeAccount.process first second (ix + InitializeAccount.Data.owner) ix none
     return some ()
-  if (← loadU16 second ABI.accDupOffset) != signedNonDupHeader then return none
-  if (← AccountView.dataLen second) == Multisig.size then return none
-  if discriminator == Revoke.discriminator then Revoke.process first second (some 0)
-  else if discriminator == SetAuthority.discriminator then
+  if discriminator == Revoke.discriminator then
+    if !(← hasApproved second) then return none
+    Revoke.process first second (some 0)
+    return some ()
+  if discriminator == SetAuthority.discriminator then
+    if !(← hasApproved second) then return none
     SetAuthority.process first second ix (some 0)
-  else return none
-  return some ()
+    return some ()
+  -- Here the second account is the rent sysvar.
+  if discriminator == InitializeMint.discriminator then
+    InitializeMint.process first ix (some second)
+    return some ()
+  if discriminator == SyncNative.discriminator then
+    SyncNative.process first ix (some second)
+    return some ()
+  return none
 
 /-! Uncommon shapes that are still worth a loop-free path. Each is outlined and
     ends in a tail call, falling back to `processGeneral` itself: the entrypoint
     must stay small and must not make a call it returns from, or the register
     allocation of the common instances degrades. -/
-
-/-- `Burn` and `CloseAccount` among three distinct accounts whose third did not
-    sign. That is still enough for a token account owned by the system program or
-    the incinerator. -/
-@[noinline] def processThreeUnsigned (p : Parsed) : SolanaM Unit := do
-  let discriminator ← discriminatorAt p.ix
-  if discriminator == CloseAccount.discriminator then closeAccount p none
-  else if discriminator == Burn.discriminator && (← loadU64 p.ix 0) >= 9 then burn p none none
-  else processGeneral p.input
-
-/-- A transfer to the source itself. -/
-@[noinline] def processSelfTransfer (input : Ptr) : SolanaM Unit := do
-  if let some ctx ← Transfer.parseSelfFrame input then
-    return ← Transfer.process ctx Transfer.selfFrameKnown
-  processGeneral input
 
 /-- The general instances for accounts already located, reached without walking the
     input again. Outlined so that its callers end in a single tail call. -/
@@ -376,6 +471,31 @@ where
   if let some (ctx, check) ← Transfer.parseCheckedSelfFrame input then
     return ← Transfer.process ctx Transfer.selfFrameKnown (some check)
   processGeneral input
+
+/-- `Burn` and `CloseAccount` among three distinct accounts whose third did not
+    sign. That is still enough for a token account owned by the system program or
+    the incinerator. -/
+@[noinline] def processThreeUnsigned (p : Parsed) : SolanaM Unit := do
+  let discriminator ← discriminatorAt p.ix
+  if discriminator == CloseAccount.discriminator then closeAccount p none
+  else if discriminator == Burn.discriminator && (← loadU64 p.ix 0) >= 9 then burn p none none
+  else if discriminator == InitializeAccount.discriminator2
+      && (← loadU64 p.ix 0) >= InitializeAccount.Data.minLength then
+    -- The third account is the rent sysvar, which never signs.
+    InitializeAccount.process p.first p.second (p.ix + InitializeAccount.Data.owner) p.ix
+      (some p.third)
+  else dispatchParsed p
+
+/-- A transfer to the source itself. -/
+@[noinline] def processSelfTransfer (input : Ptr) : SolanaM Unit := do
+  if let some ctx ← Transfer.parseSelfFrame input then
+    return ← Transfer.process ctx Transfer.selfFrameKnown
+  processGeneral input
+
+/-- `InitializeAccount` among four distinct accounts: account, mint, owner and, as
+    `p.rest`, the rent sysvar. -/
+@[noinline] def processInitializeAccountDistinct (p : Parsed) : SolanaM Unit :=
+  InitializeAccount.process p.first p.second (AccountView.keyPtr p.third) p.ix (some p.rest)
 
 /-- Four accounts that are not the usual `TransferChecked`. If they are distinct:
     `ApproveChecked` with a signing authority, inlined here as the one common case,
@@ -393,6 +513,8 @@ where
               authority := p.rest
               verdict   := some 0
             } (some { mint := p.second, decimals := ← p.decimals })
+    if (← discriminatorAt p.ix) == InitializeAccount.discriminator then
+      return ← processInitializeAccountDistinct p
     return ← dispatchParsed p
   processCheckedSelfTransfer input
 
@@ -421,8 +543,13 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else if numAccounts == 1 then
     let first := Input.firstAccount input
     let ix := first + accountStride (← AccountView.dataLen first)
-    if (← discriminatorAt ix) == InitializeMint.discriminator then
-      return ← InitializeMint.process first ix true
+    let discriminator ← discriminatorAt ix
+    if discriminator == InitializeMint.discriminator2 then
+      return ← InitializeMint.process first ix none
+    if discriminator == InitializeImmutableOwner.discriminator then
+      return ← InitializeImmutableOwner.process first
+    if discriminator == SyncNative.discriminator then
+      return ← processSyncNativeAlone first ix
     processGeneral input
   else
     processGeneral input

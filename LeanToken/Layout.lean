@@ -65,6 +65,14 @@ namespace NativeMintId
   abbrev limb3 : UInt64 := 0x0100000000f0a098
 end NativeMintId
 
+/- `SysvarRent111111111111111111111111111111111` as little-endian limbs. -/
+namespace RentId
+  abbrev limb0 : UInt64 := 0x515c2c1917d5a706
+  abbrev limb1 : UInt64 := 0x7ff14a3d4cc98c21
+  abbrev limb2 : UInt64 := 0x44fda19b08eeda58
+  abbrev limb3 : UInt64 := 0x000000008ad9dbe3
+end RentId
+
 /- The `Rent` sysvar as `sol_get_rent_sysvar` writes it. -/
 namespace Rent
   abbrev size             : UInt64 := 24
