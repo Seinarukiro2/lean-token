@@ -103,9 +103,22 @@ on top of upstream.
 
 ## What is proved
 
-Two files prove what the program's entrypoint does with a `Transfer` in its usual
+Three files prove what the program's entrypoint does with a `Transfer` in its usual
 shape: three accounts, the source and the destination distinct token accounts,
 and an authority that signed and is not a multisig (`Spec.FrameOk`).
+
+[`LeanToken/Proofs/TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean):
+
+- **`entrypoint_usual`**: for every such input the entrypoint returns exactly
+  `Spec.outcome`, error or resulting machine state. `Spec.outcome` says that a
+  transfer is refused, or else paid for and settled:
+  - the delegate pays with its allowance, and is removed once nothing is left of
+    it; the owner pays nothing;
+  - a destination balance that would wrap around is an overflow;
+  - a transfer of nothing writes no more, and requires that the program owns both
+    accounts;
+  - otherwise the amount moves between the balances, and for wrapped SOL so do the
+    lamports behind it, unless a lamport balance would wrap around.
 
 [`LeanToken/Proofs/TransferOutcome.lean`](LeanToken/Proofs/TransferOutcome.lean):
 
@@ -115,25 +128,25 @@ and an authority that signed and is not a multisig (`Spec.FrameOk`).
   initialized token account, or is frozen; the source holds less than the amount;
   the mints differ; the authority is the delegate and its allowance is too small;
   the authority is neither the delegate nor the owner.
-- **`entrypoint_by_owner`**: what a transfer does when the owner of the source
-  signed it, the tokens are not wrapped SOL and the amount is not zero. It is
-  refused as above; or it fails with an overflow, writing nothing, because the
-  destination balance would wrap around; or it moves the amount and changes
-  nothing else. The theorem states the outcome and the resulting machine state
-  exactly, for every such input.
+- **`entrypoint_by_owner`**: the same outcome spelled out for the owner, tokens that
+  are not wrapped SOL and a non-zero amount: refused, an overflow with nothing
+  written, or the amount moved and nothing else changed.
 
 [`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean):
 
-- **`entrypoint_plain_conserves`**: a transfer that succeeds that way preserves the
-  sum of the two balances as natural numbers.
+- **`entrypoint_plain_conserves`**: a transfer by the owner that succeeds preserves
+  the sum of the two balances as natural numbers.
 - **`parseFrame_eq`**: recognizing the usual shape never writes, never fails, and
   succeeds exactly when `Spec.FrameOk` holds.
 
-Nothing else is proved yet: not the other twenty-seven instructions, and for
-`Transfer` not what happens after the checks above when the delegate spends, the
-tokens are wrapped SOL or the amount is zero, nor any other shape of input: a
-transfer to the source itself, a multisig, an unsigned authority, extra accounts.
-Those are covered by the differential scenarios only.
+`Spec.outcome` describes the state after the delegate has paid by what the
+transfer then reads from it. That those writes leave the balances and the lamports
+alone, which are elsewhere in the two accounts, is not proved yet; nor is
+conservation for a delegate or for wrapped SOL.
+
+Nothing else is proved: not the other twenty-seven instructions, and no other shape
+of input to `Transfer`: a transfer to the source itself, a multisig, an unsigned
+authority, extra accounts. Those are covered by the differential scenarios only.
 
 ### Assumptions
 
@@ -141,9 +154,10 @@ Those are covered by the differential scenarios only.
   That `lean-svm` compiles them faithfully to sBPF is assumed, not proved here.
 - The Solana runtime rejects writes to accounts the program does not own.
   The program relies on this exactly as `p-token` does.
-- `entrypoint_refused` and `entrypoint_by_owner` depend on Lean's three standard
-  axioms only. `entrypoint_plain_conserves` also inherits the `bv_decide` axioms of
-  `lean-svm`'s memory lemmas, which trust Lean's compiled SAT-certificate checker.
+- `entrypoint_usual`, `entrypoint_refused` and `entrypoint_by_owner` depend on Lean's
+  three standard axioms only. `entrypoint_plain_conserves` also inherits the
+  `bv_decide` axioms of `lean-svm`'s memory lemmas, which trust Lean's compiled
+  SAT-certificate checker.
 
 ## Layout
 
