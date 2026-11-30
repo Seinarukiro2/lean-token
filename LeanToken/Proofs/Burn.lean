@@ -31,12 +31,17 @@ def supply (input : Ptr) (s : SvmState) : UInt64 := s.readU64 (supplyPtr input s
 def balancePtr (input : Ptr) : Ptr := fieldPtr (source input) TokenAccount.amount
 def balance (input : Ptr) (s : SvmState) : UInt64 := s.readU64 (balancePtr input)
 
-/-- The usual shape of a `Burn`: three accounts whose authority signed, and the
-    data of a `Burn`. -/
-structure Usual (input : Ptr) (s : SvmState) : Prop where
+/-- The usual shape of a `Burn`, or with `checked` of a `BurnChecked`: three
+    accounts whose authority signed, and the data of the instruction. -/
+structure Usual (checked : Bool) (input : Ptr) (s : SvmState) : Prop where
   signed        : Three.Signed input s
-  data          : ¬ s.readU64 (ix input s + 0) < 9
-  discriminator : s.readU8 (ix input s + 8) = discriminator
+  data          : ¬ s.readU64 (ix input s + 0) < if checked then 10 else 9
+  discriminator :
+    s.readU8 (ix input s + 8) = if checked then checkedDiscriminator else discriminator
+
+/-- The decimals a `BurnChecked` states, which the mint must have. -/
+def stated (checked : Bool) (input : Ptr) (s : SvmState) : Option UInt8 :=
+  if checked then some (s.readU8 (ix input s + 17)) else none
 
 /-- The authority is the delegate of the source, and so spends its allowance. -/
 def ByDelegate (input : Ptr) (s : SvmState) : Prop :=
@@ -54,9 +59,10 @@ instance (input : Ptr) (s : SvmState) : Decidable (ByDelegate input s) := by
     - The source is frozen, or is wrapped SOL.
     - The source holds less than the amount.
     - The source is of another mint.
+    - The mint does not have the decimals stated, if any were.
     - Unless the source is ownerless: the authority is the delegate and its
       allowance is too small, or it is neither the delegate nor the owner. -/
-def refusal (input : Ptr) (s : SvmState) : Option UInt64 :=
+def refusal (decimals : Option UInt8) (input : Ptr) (s : SvmState) : Option UInt64 :=
   let src := source input
   let mint := mint input s
   let state := s.readU8 (fieldPtr src TokenAccount.state + 0)
@@ -72,6 +78,8 @@ def refusal (input : Ptr) (s : SvmState) : Option UInt64 :=
   else if balance input s < amount input s then some TokenError.insufficientFunds
   else if ¬ KeyEq s (AccountView.keyPtr mint) (fieldPtr src TokenAccount.mint) then
     some TokenError.mintMismatch
+  else if decimals ≠ none ∧ decimals ≠ some (s.readU8 (fieldPtr mint Mint.decimals + 0)) then
+    some TokenError.mintDecimalsMismatch
   else if Ownerless src s then none
   else if ByDelegate input s then
     if Transfer.Spec.allowance src s < amount input s then some TokenError.insufficientFunds
@@ -115,8 +123,8 @@ def settled (input : Ptr) (s t : SvmState) : SvmStep Unit :=
       (supplyPtr input s) (supply - amount input s))
 
 /-- What a `Burn` in the usual shape does. -/
-def outcome (input : Ptr) (s : SvmState) : SvmStep Unit :=
-  match refusal input s with
+def outcome (decimals : Option UInt8) (input : Ptr) (s : SvmState) : SvmStep Unit :=
+  match refusal decimals input s with
   | some e => .err e s
   | none => settled input s (charged input s)
 
@@ -126,110 +134,154 @@ open Spec
 
 /-! ## Lemmas -/
 
+set_option maxHeartbeats 1600000 in
+-- The walk covers both forms, and the source and the mint each in every state.
 /-- The instruction on the accounts of the usual shape does what `outcome` says. -/
-theorem process_usual (input : Ptr) (s : SvmState) :
+theorem process_usual (decimals : Option UInt8) (input : Ptr) (s : SvmState) :
     process {
       source := source input, mint := mint input s, authority := authority input s,
       verdict := some 0, programId := some (programIdAfter (ix input s)),
-      amount := amount input s } none s = outcome input s := by
+      amount := amount input s } decimals s = outcome decimals input s := by
   unfold process loadStateWord requireValidState requireMint requireOwnedByProgram
     programIdAfter
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
-    loadU64, loadU8, loadU16, storeU64, rawLoadU64, rawLoadU8, rawLoadU16, rawStoreU64,
-    AccountView.dataLen, bne_iff_ne, ne_eq, beq_iff_eq, UInt64.add_zero,
-    ite_run, requireKeyEq_eq, ownerless_eq, Transfer.requireSpend_eq]
   unfold outcome refusal invalidState settled charged Owned ByDelegate Transfer.Spec.allowance
     supplyPtr balance balancePtr
-  simp only [UInt64.add_zero]
-  -- Both sides test the same conditions in the same order: one at a time, the
-  -- failing case is closed and the passing one carried on.
-  by_cases hlen : s.readU64 (source input + ABI.accDataLenOffset) = TokenAccount.size
-  rotate_left
-  · simp +decide [hlen]
-  by_cases hmlen : s.readU64 (mint input s + ABI.accDataLenOffset) = Mint.size <;>
-  by_cases hinit : s.readU8 (fieldPtr (mint input s) Mint.isInitialized) = 1 <;>
-  by_cases hinit0 : s.readU8 (fieldPtr (mint input s) Mint.isInitialized) = 0
+  -- The walk below serves both forms; `d` stands for the decimals stated, if any.
+  rcases decimals with _ | d
   all_goals
-    by_cases hstate :
-        s.readU8 (fieldPtr (source input) TokenAccount.state) = AccountState.initialized
+    simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
+      loadU64, loadU8, loadU16, storeU64, rawLoadU64, rawLoadU8, rawLoadU16, rawStoreU64,
+      AccountView.dataLen, bne_iff_ne, ne_eq, beq_iff_eq, UInt64.add_zero,
+      ite_run, requireKeyEq_eq, ownerless_eq, Transfer.requireSpend_eq,
+      Transfer.Spec.allowance]
+    -- Both sides test the same conditions in the same order: one at a time, the
+    -- failing case is closed and the passing one carried on.
+    by_cases hlen : s.readU64 (source input + ABI.accDataLenOffset) = TokenAccount.size
     rotate_left
-    · have hword : ¬ s.readU16 (fieldPtr (source input) TokenAccount.state) =
-          plainStateWord := by
-        intro hw; rw [← readU16_toUInt8, hw] at hstate; exact hstate (by decide)
-      by_cases h0 : s.readU8 (fieldPtr (source input) TokenAccount.state) =
-          AccountState.uninitialized <;>
-      by_cases hle : s.readU8 (fieldPtr (source input) TokenAccount.state) ≤
-          AccountState.frozen <;>
-      simp +decide [readU16_toUInt8, hlen, hstate, hword, h0, hle, hmlen, hinit, hinit0]
-  all_goals first
-    | (simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hinit0]; done)
-    | (rw [hinit] at hinit0; exact absurd hinit0 (by decide))
-    | skip
-  -- What is left has a valid source and mint.
-  by_cases hnative :
-      s.readU16 (fieldPtr (source input) TokenAccount.state) = nativeStateWord
-  · simp +decide [hlen, hstate, hmlen, hinit, hnative]
-  have hfunds : s.readU64 (fieldPtr (source input) TokenAccount.amount) < amount input s ↔
-      ¬ amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.amount) :=
-    UInt64.not_le.symm
-  by_cases hcov : amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.amount)
-  rotate_left
-  · simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov]
-  by_cases hmint : KeyEq s (AccountView.keyPtr (mint input s))
-      (fieldPtr (source input) TokenAccount.mint)
-  rotate_left
-  · simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov, hmint]
-  have hallow : s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) <
-        amount input s ↔
-      ¬ amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) :=
-    UInt64.not_le.symm
-  by_cases hnobody : Ownerless (source input) s <;>
-  by_cases hd : s.readU8 (fieldPtr (source input) TokenAccount.delegateTag) = 1 ∧
-      KeyEq s (fieldPtr (source input) TokenAccount.delegate)
+    · simp +decide [hlen]
+    by_cases hmlen : s.readU64 (mint input s + ABI.accDataLenOffset) = Mint.size <;>
+    by_cases hinit : s.readU8 (fieldPtr (mint input s) Mint.isInitialized) = 1 <;>
+    by_cases hinit0 : s.readU8 (fieldPtr (mint input s) Mint.isInitialized) = 0
+    all_goals
+      by_cases hstate :
+          s.readU8 (fieldPtr (source input) TokenAccount.state) = AccountState.initialized
+      rotate_left
+      · have hword : ¬ s.readU16 (fieldPtr (source input) TokenAccount.state) =
+            plainStateWord := by
+          intro hw; rw [← readU16_toUInt8, hw] at hstate; exact hstate (by decide)
+        by_cases h0 : s.readU8 (fieldPtr (source input) TokenAccount.state) =
+            AccountState.uninitialized <;>
+        by_cases hle : s.readU8 (fieldPtr (source input) TokenAccount.state) ≤
+            AccountState.frozen <;>
+        simp +decide [readU16_toUInt8, hlen, hstate, hword, h0, hle, hmlen, hinit, hinit0]
+    all_goals first
+      | (simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hinit0]; done)
+      | (rw [hinit] at hinit0; exact absurd hinit0 (by decide))
+      | skip
+    -- What is left has a valid source and mint.
+    by_cases hnative :
+        s.readU16 (fieldPtr (source input) TokenAccount.state) = nativeStateWord
+    · simp +decide [hlen, hstate, hmlen, hinit, hnative]
+    have hfunds : s.readU64 (fieldPtr (source input) TokenAccount.amount) < amount input s ↔
+        ¬ amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.amount) :=
+      UInt64.not_le.symm
+    by_cases hcov : amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.amount)
+    rotate_left
+    · simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov]
+    by_cases hmint : KeyEq s (AccountView.keyPtr (mint input s))
+        (fieldPtr (source input) TokenAccount.mint)
+    rotate_left
+    · simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov, hmint]
+    -- Only the checked form has decimals to compare.
+    first
+      | (by_cases hdec : s.readU8 (fieldPtr (mint input s) Mint.decimals) = d
+         rotate_left
+         · have hdec' : ¬ d = s.readU8 (fieldPtr (mint input s) Mint.decimals) :=
+             fun h => hdec h.symm
+           simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov,
+             hmint, hdec, hdec'])
+      | have hdec : True := trivial
+    have hallow : s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) <
+          amount input s ↔
+        ¬ amount input s ≤ s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) :=
+      UInt64.not_le.symm
+    by_cases hnobody : Ownerless (source input) s <;>
+    by_cases hd : s.readU8 (fieldPtr (source input) TokenAccount.delegateTag) = 1 ∧
+        KeyEq s (fieldPtr (source input) TokenAccount.delegate)
+          (AccountView.keyPtr (authority input s)) <;>
+    by_cases hle : amount input s ≤
+        s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) <;>
+    by_cases hown : KeyEq s (fieldPtr (source input) TokenAccount.owner)
         (AccountView.keyPtr (authority input s)) <;>
-  by_cases hle : amount input s ≤
-      s.readU64 (fieldPtr (source input) TokenAccount.delegatedAmount) <;>
-  by_cases hown : KeyEq s (fieldPtr (source input) TokenAccount.owner)
-      (AccountView.keyPtr (authority input s)) <;>
-  simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov, hmint,
-    hallow, hnobody, hd, hle, hown]
-  all_goals (repeat' split) <;> simp_all
+    simp +decide [readU16_toUInt8, hlen, hstate, hmlen, hinit, hnative, hfunds, hcov, hmint, hdec,
+      hallow, hnobody, hd, hle, hown]
+    all_goals (repeat' split) <;> simp_all
 
 /-! ## Theorems -/
 
-/-- A `Burn` in the usual shape does what `outcome` says. -/
-theorem entrypoint_usual (input : Ptr) (s : SvmState) (h : Usual input s) :
-    entrypoint input s = outcome input s := by
-  have hdata : (9 : UInt64) ≤ s.readU64 (ix input s) := by
-    have := h.data; rw [UInt64.add_zero] at this; exact UInt64.not_lt.mp this
+/-- A `Burn` or a `BurnChecked` in the usual shape does what `outcome` says. -/
+theorem entrypoint_usual (checked : Bool) (input : Ptr) (s : SvmState)
+    (h : Usual checked input s) :
+    entrypoint input s = outcome (stated checked input s) input s := by
+  have hdata := h.data
   have hdisc := h.discriminator
-  have hproc := process_usual input s
-  simp only [Spec.amount, Spec.source, Spec.mint, Spec.authority, Spec.ix]
-    at hdata hdisc hproc
-  unfold entrypoint dispatchThree burn discriminatorByte
-  simp +decide only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, Input.numAccounts,
-    rawLoadU64, rawLoadU8, loadU64, loadU8, h.signed.threeAccounts,
-    Transfer.parseFrame_eq, h.signed.notTransfer, Three.parseThree_signed input s h.signed,
-    Three.parsed, Parsed.amount, Parsed.programId, ge_iff_le,
-    hdata, hdisc, ↓reduceIte, UInt64.add_zero]
-  rw [hproc]
-  cases outcome input s <;> rfl
+  have hproc := process_usual (stated checked input s) input s
+  simp only [Spec.amount, Spec.source, Spec.mint, Spec.authority, Spec.ix, stated,
+    UInt64.add_zero] at hdata hdisc hproc
+  unfold entrypoint dispatchThree processBurnCheckedSigned burn discriminatorByte
+  cases checked
+  · have hnine : (9 : UInt64) ≤ s.readU64 (Three.ix input s) := UInt64.not_lt.mp hdata
+    simp +decide only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, Input.numAccounts,
+      rawLoadU64, rawLoadU8, loadU64, loadU8, h.signed.threeAccounts,
+      Transfer.parseFrame_eq, h.signed.notTransfer, Three.parseThree_signed input s h.signed,
+      Three.parsed, Parsed.amount, Parsed.programId, stated, ge_iff_le, hnine, hdisc,
+      ↓reduceIte, UInt64.add_zero] at hproc ⊢
+    rw [hproc]
+    cases outcome _ input s <;> rfl
+  · have hten : (10 : UInt64) ≤ s.readU64 (Three.ix input s) := UInt64.not_lt.mp hdata
+    have hnine : (9 : UInt64) ≤ s.readU64 (Three.ix input s) :=
+      UInt64.le_trans (by decide) hten
+    simp +decide only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, Input.numAccounts,
+      rawLoadU64, rawLoadU8, loadU64, loadU8, h.signed.threeAccounts,
+      Transfer.parseFrame_eq, h.signed.notTransfer, Three.parseThree_signed input s h.signed,
+      Three.parsed, Parsed.amount, Parsed.programId, Parsed.decimals, stated, Spec.ix,
+      ge_iff_le, hnine, hten, hdisc, ↓reduceIte,
+      UInt64.add_zero] at hproc ⊢
+    rw [hproc]
+    cases outcome _ input s <;> rfl
 
 /-- Nothing refuses a burn from what is not a 165-byte account holding the amount. -/
-theorem source_of_not_refused (input : Ptr) (s : SvmState) (h : refusal input s = none) :
+theorem source_of_not_refused (decimals : Option UInt8) (input : Ptr) (s : SvmState)
+    (h : refusal decimals input s = none) :
     s.readU64 (source input + ABI.accDataLenOffset) = TokenAccount.size ∧
     amount input s ≤ balance input s := by
   unfold refusal at h
   simp only [] at h
-  split at h
-  · simp at h
-  rename_i hlen
-  split at h
-  · rename_i hinvalid
-    rw [h] at hinvalid
-    exact absurd hinvalid.2 (by simp)
-  iterate 5 (split at h; · simp at h)
-  rename_i hcov
+  -- The refusals are passed one at a time, each a test that did not fire.
+  by_cases hlen : s.readU64 (source input + ABI.accDataLenOffset) ≠ TokenAccount.size
+  · rw [ite_eq_left hlen] at h; cases h
+  rw [ite_eq_right hlen] at h
+  by_cases hinvalid :
+      s.readU8 (fieldPtr (source input) TokenAccount.state + 0) ≠ AccountState.initialized ∧
+        (invalidState (s.readU8 (fieldPtr (source input) TokenAccount.state + 0))).isSome = true
+  · rw [ite_eq_left hinvalid] at h; rw [h] at hinvalid; exact absurd hinvalid.2 (by decide)
+  rw [ite_eq_right hinvalid] at h
+  by_cases hmlen : s.readU64 (mint input s + ABI.accDataLenOffset) ≠ Mint.size
+  · rw [ite_eq_left hmlen] at h; cases h
+  rw [ite_eq_right hmlen] at h
+  by_cases hinit : s.readU8 (fieldPtr (mint input s) Mint.isInitialized + 0) ≠ 1
+  · rw [ite_eq_left hinit] at h; cases h
+  rw [ite_eq_right hinit] at h
+  by_cases hstate :
+      s.readU8 (fieldPtr (source input) TokenAccount.state + 0) ≠ AccountState.initialized
+  · rw [ite_eq_left hstate] at h; cases h
+  rw [ite_eq_right hstate] at h
+  by_cases hnative :
+      s.readU16 (fieldPtr (source input) TokenAccount.state + 0) = nativeStateWord
+  · rw [ite_eq_left hnative] at h; cases h
+  rw [ite_eq_right hnative] at h
+  by_cases hcov : balance input s < amount input s
+  · rw [ite_eq_left hcov] at h; cases h
   exact ⟨Decidable.not_not.mp hlen, UInt64.not_lt.mp hcov⟩
 
 /-- A difference that came out below what it was taken from did not wrap around. -/
@@ -240,23 +292,24 @@ theorem toNat_sub_of_not_le (x a : UInt64) (h : ¬ x ≤ x - a) :
   have := x.toNat_lt; have := a.toNat_lt
   omega
 
-/-- A `Burn` in the usual shape that succeeds, and that no delegate paid for, takes
+/-- A `Burn` or a `BurnChecked` in the usual shape that succeeds, and that no delegate
+    paid for, takes
     the amount off the supply and off the source balance, as natural numbers:
     neither wraps around, and so the supply keeps pace with the tokens in existence.
     `hin` rules out an input buffer that wraps around the address space. -/
-theorem entrypoint_usual_burns (input : Ptr) (s s' : SvmState)
-    (hin : input ≤ 0xFFFFFFFFFFFF0000) (h : Usual input s)
+theorem entrypoint_usual_burns (checked : Bool) (input : Ptr) (s s' : SvmState)
+    (hin : input ≤ 0xFFFFFFFFFFFF0000) (h : Usual checked input s)
     (hpaid : ¬ (¬ Ownerless (source input) s ∧ ByDelegate input s))
     (hok : entrypoint input s = .ok () s') :
     (s'.readU64 (supplyPtr input s)).toNat + (amount input s).toNat = (supply input s).toNat ∧
     (s'.readU64 (balancePtr input)).toNat + (amount input s).toNat =
       (balance input s).toNat := by
-  rw [entrypoint_usual input s h] at hok
+  rw [entrypoint_usual checked input s h] at hok
   unfold outcome at hok
-  cases hr : refusal input s with
+  cases hr : refusal (stated checked input s) input s with
   | some e => simp [hr] at hok
   | none =>
-    obtain ⟨hsize, hcov⟩ := source_of_not_refused input s hr
+    obtain ⟨hsize, hcov⟩ := source_of_not_refused _ input s hr
     have hcharged : charged input s = s := by unfold charged; simp only [hpaid, ↓reduceIte]
     simp only [hr, hcharged, settled] at hok
     by_cases hwrap :

@@ -116,6 +116,16 @@ theorem readU16_eq_iff (s : SvmState) (p : Ptr) (low high : UInt8) :
     s.readU16 p = wordOf low high ↔ s.readU8 p = low ∧ s.readU8 (p + 1) = high :=
   wordOf_inj _ _ _ _
 
+/-- A 16-bit read compared with a byte below a set flag, as the program tests a
+    mint's decimals and its initialized flag at once. -/
+theorem readU16_eq_flagged (s : SvmState) (p : Ptr) (low : UInt8) :
+    (s.readU16 p).toUInt64 = low.toUInt64 ||| 0x100 ↔
+      s.readU8 p = low ∧ s.readU8 (p + 1) = 1 := by
+  have h : low.toUInt64 ||| 0x100 = (wordOf low 1).toUInt64 := by
+    unfold wordOf; apply UInt64.toBitVec_inj.mp; simp
+  rw [h, toUInt64_eq_iff]
+  exact readU16_eq_iff s p low 1
+
 /-- The high byte of a 16-bit read, as the program tests it. -/
 theorem readU16_high_eq_one (s : SvmState) (p : Ptr) :
     (s.readU16 p).toUInt64 >>> 8 = 1 ↔ s.readU8 (p + 1) = 1 :=
@@ -192,5 +202,44 @@ theorem ownerless_eq (acc : AccountView) (s : SvmState) :
           IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3 := by
         intro h; have := h.1; rw [UInt64.add_zero] at this; exact hlimb this
       simp [hsys, hlimb, hzero, hinc]
+
+/-- Why the mint and decimals a checked instruction states are refused for the
+    token account `acc`, if they are: the first of these.
+
+    - The account is of another mint.
+    - The mint is not an initialized mint.
+    - The mint has other decimals. -/
+def mintRefusal (s : SvmState) (acc : AccountView) (check : MintCheck) : Option UInt64 :=
+  let initialized := s.readU8 (fieldPtr check.mint Mint.isInitialized + 0)
+  if ¬ KeyEq s (AccountView.keyPtr check.mint) (fieldPtr acc TokenAccount.mint) then
+    some TokenError.mintMismatch
+  else if s.readU64 (check.mint + ABI.accDataLenOffset) ≠ Mint.size then
+    some Err.invalidAccountData
+  else if initialized ≠ 1 then
+    some (if initialized = 0 then Err.uninitializedAccount else Err.invalidAccountData)
+  else if s.readU8 (fieldPtr check.mint Mint.decimals + 0) ≠ check.decimals then
+    some TokenError.mintDecimalsMismatch
+  else none
+
+/-- Checking the mint and decimals stated never writes, and fails as `mintRefusal`
+    says. -/
+theorem requireMintMatches_eq (acc : AccountView) (check : MintCheck) (s : SvmState) :
+    requireMintMatches acc check false s =
+      match mintRefusal s acc check with
+      | some e => .err e s
+      | none => .ok () s := by
+  have hflag : fieldPtr check.mint Mint.isInitialized =
+      fieldPtr check.mint Mint.decimals + 1 := by
+    unfold fieldPtr; rw [UInt64.add_assoc]; rfl
+  unfold requireMintMatches requireMintWithDecimals mintRefusal
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
+    loadU8, loadU16, rawLoadU64, rawLoadU8, rawLoadU16, AccountView.dataLen, bne_iff_ne, ne_eq,
+    beq_iff_eq, UInt64.add_zero, ite_run, requireKeyEq_eq, readU16_eq_flagged, hflag]
+  by_cases hkey : KeyEq s (AccountView.keyPtr check.mint) (fieldPtr acc TokenAccount.mint) <;>
+  by_cases hlen : s.readU64 (check.mint + ABI.accDataLenOffset) = Mint.size <;>
+  by_cases hinit : s.readU8 (fieldPtr check.mint Mint.decimals + 1) = 1 <;>
+  by_cases hinit0 : s.readU8 (fieldPtr check.mint Mint.decimals + 1) = 0 <;>
+  by_cases hdec : s.readU8 (fieldPtr check.mint Mint.decimals) = check.decimals <;>
+  simp +decide [hkey, hlen, hinit, hinit0, hdec]
 
 end LeanToken

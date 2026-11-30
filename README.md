@@ -103,7 +103,7 @@ on top of upstream.
 
 ## What is proved
 
-For seven instructions in their usual shape, the proofs state what the program's
+For twelve instructions in their usual shape, the proofs state what the program's
 entrypoint does with every input: the error it fails with, or the machine state it
 leaves. Each `entrypoint_usual` says that the entrypoint returns exactly the
 `Spec.outcome` defined beside it, and each `Spec.refusal` lists what is refused
@@ -124,17 +124,18 @@ is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
 - `entrypoint_plain_conserves`: a transfer by the owner that succeeds preserves the
   sum of the two balances as natural numbers.
 
-**`MintTo`**, by an authority that signed and is not a multisig
-([`MintTo.lean`](LeanToken/Proofs/MintTo.lean)):
+**`MintTo`** and **`MintToChecked`**, by an authority that signed and is not a
+multisig ([`MintTo.lean`](LeanToken/Proofs/MintTo.lean)):
 
-- `entrypoint_usual`: minting is refused; or fails with an overflow, because the
+- `entrypoint_usual`: minting is refused, for the checked form also if the mint has
+  other decimals than stated; or fails with an overflow, because the
   supply or the destination balance would wrap around; or, for an amount of zero,
   writes nothing and requires that the program owns both accounts; or adds the
   amount to the supply and to the balance.
 - `entrypoint_usual_mints`: minting that succeeds adds the amount to the supply and
   to the destination balance as natural numbers.
 
-**`Burn`**, by an authority that signed and is not a multisig
+**`Burn`** and **`BurnChecked`**, by an authority that signed and is not a multisig
 ([`Burn.lean`](LeanToken/Proofs/Burn.lean)):
 
 - `entrypoint_usual`: burning is refused; or paid for, by the delegate with its
@@ -145,15 +146,22 @@ is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
 - `entrypoint_usual_burns`: burning that succeeds, and that no delegate paid for,
   takes the amount off the supply and off the source balance as natural numbers.
 
-**`Approve`**, **`FreezeAccount`**, **`ThawAccount`** and **`CloseAccount`**, by an
-authority that signed and is not a multisig
-([`Approve.lean`](LeanToken/Proofs/Approve.lean),
+**`Approve`**, **`ApproveChecked`**, **`Revoke`**, **`SetAuthority`**,
+**`FreezeAccount`**, **`ThawAccount`** and **`CloseAccount`**, by an authority that
+signed and is not a multisig ([`Approve.lean`](LeanToken/Proofs/Approve.lean),
+[`Revoke.lean`](LeanToken/Proofs/Revoke.lean),
+[`SetAuthority.lean`](LeanToken/Proofs/SetAuthority.lean),
 [`ToggleState.lean`](LeanToken/Proofs/ToggleState.lean),
 [`CloseAccount.lean`](LeanToken/Proofs/CloseAccount.lean)): an `entrypoint_usual`
 each.
 
-- An approval is refused, or sets the delegate and its allowance, replacing any
-  there were.
+- An approval is refused, for the checked form also if the mint or its decimals are
+  not as stated, or sets the delegate and its allowance, replacing any there were.
+- Revoking is refused, or removes the delegate and its allowance. The delegate may
+  revoke itself.
+- Setting an authority is refused, or sets or clears it. A new owner inherits
+  neither the delegation nor, for wrapped SOL, the close authority; an owner cannot
+  be cleared; a mint or freeze authority, once cleared, cannot be set again.
 - Freezing or thawing is refused, or changes the state of the account and nothing
   else.
 - Closing is refused, or moves the lamports of the account to the destination and
@@ -170,8 +178,8 @@ the instruction then reads from it. That this payment leaves balances, supply an
 lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
 conservation for a delegate or for wrapped SOL.
 
-Nothing else is proved: not the other twenty-one instructions, not the checked
-forms of these, and no other shape of input: an account in two roles, a
+Nothing else is proved: not `TransferChecked` nor the other fifteen instructions,
+and no other shape of input: an account in two roles, a
 multisig, an unsigned authority, extra accounts, `Batch`. Those are covered by the
 differential scenarios only.
 

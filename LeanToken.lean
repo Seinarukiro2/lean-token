@@ -7,3 +7,5 @@ import LeanToken.Proofs.Burn
 import LeanToken.Proofs.Approve
 import LeanToken.Proofs.ToggleState
 import LeanToken.Proofs.CloseAccount
+import LeanToken.Proofs.Revoke
+import LeanToken.Proofs.SetAuthority
