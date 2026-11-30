@@ -38,24 +38,6 @@ structure Usual (input : Ptr) (s : SvmState) : Prop where
   data          : ¬ s.readU64 (ix input s + 0) < 9
   discriminator : s.readU8 (ix input s + 8) = discriminator
 
-/-- The key at `a` consists of the given limbs. -/
-def KeyIs (s : SvmState) (a : Ptr) (l0 l1 l2 l3 : UInt64) : Prop :=
-  s.readU64 (a + 0) = l0 ∧ s.readU64 (a + 8) = l1 ∧ s.readU64 (a + 16) = l2 ∧
-  s.readU64 (a + 24) = l3
-
-instance (s : SvmState) (a : Ptr) (l0 l1 l2 l3 : UInt64) : Decidable (KeyIs s a l0 l1 l2 l3) := by
-  unfold KeyIs; infer_instance
-
-/-- The token account belongs to the system program or to the incinerator: nobody
-    can sign for it, and anybody may burn from it. -/
-def Ownerless (acc : AccountView) (s : SvmState) : Prop :=
-  KeyIs s (fieldPtr acc TokenAccount.owner) 0 0 0 0 ∨
-  KeyIs s (fieldPtr acc TokenAccount.owner)
-    IncineratorId.limb0 IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3
-
-instance (acc : AccountView) (s : SvmState) : Decidable (Ownerless acc s) := by
-  unfold Ownerless; infer_instance
-
 /-- The authority is the delegate of the source, and so spends its allowance. -/
 def ByDelegate (input : Ptr) (s : SvmState) : Prop :=
   s.readU8 (fieldPtr (source input) TokenAccount.delegateTag + 0) = 1 ∧
@@ -143,39 +125,6 @@ end Spec
 open Spec
 
 /-! ## Lemmas -/
-
-/-- Testing a key against given limbs never writes or fails. -/
-theorem keyIs_eq (a : Ptr) (l0 l1 l2 l3 : UInt64) (s : SvmState) :
-    keyIs a l0 l1 l2 l3 s = .ok (decide (KeyIs s a l0 l1 l2 l3)) s := by
-  unfold keyIs KeyIs
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64, ite_run,
-    bne_iff_ne, ne_eq]
-  by_cases h0 : s.readU64 a = l0 <;>
-  by_cases h1 : s.readU64 (a + 8) = l1 <;>
-  by_cases h2 : s.readU64 (a + 16) = l2 <;>
-  by_cases h3 : s.readU64 (a + 24) = l3 <;>
-  simp [h0, h1, h2, h3]
-
-/-- Asking whether a token account is ownerless never writes or fails. -/
-theorem ownerless_eq (acc : AccountView) (s : SvmState) :
-    ownerIsSystemOrIncinerator acc s = .ok (decide (Ownerless acc s)) s := by
-  unfold ownerIsSystemOrIncinerator isIncinerator Ownerless
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64, ite_run,
-    beq_iff_eq, keyIs_eq, UInt64.add_zero]
-  by_cases hsys : s.readU64 (fieldPtr acc TokenAccount.owner) = 0
-  · have hinc : ¬ KeyIs s (fieldPtr acc TokenAccount.owner) IncineratorId.limb0
-        IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3 := by
-      intro h; have := h.1; rw [UInt64.add_zero, hsys] at this; exact absurd this (by decide)
-    simp [hsys, hinc]
-  · have hzero : ¬ KeyIs s (fieldPtr acc TokenAccount.owner) 0 0 0 0 := by
-      intro h; have := h.1; rw [UInt64.add_zero] at this; exact hsys this
-    by_cases hlimb : s.readU64 (fieldPtr acc TokenAccount.owner) = IncineratorId.limb0
-    · simp only [hlimb, hzero]
-      simp +decide
-    · have hinc : ¬ KeyIs s (fieldPtr acc TokenAccount.owner) IncineratorId.limb0
-          IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3 := by
-        intro h; have := h.1; rw [UInt64.add_zero] at this; exact hlimb this
-      simp [hsys, hlimb, hzero, hinc]
 
 /-- The instruction on the accounts of the usual shape does what `outcome` says. -/
 theorem process_usual (input : Ptr) (s : SvmState) :

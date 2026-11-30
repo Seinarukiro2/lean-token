@@ -103,7 +103,7 @@ on top of upstream.
 
 ## What is proved
 
-For three instructions in their usual shape, the proofs state what the program's
+For seven instructions in their usual shape, the proofs state what the program's
 entrypoint does with every input: the error it fails with, or the machine state it
 leaves. Each `entrypoint_usual` says that the entrypoint returns exactly the
 `Spec.outcome` defined beside it, and each `Spec.refusal` lists what is refused
@@ -145,6 +145,22 @@ is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
 - `entrypoint_usual_burns`: burning that succeeds, and that no delegate paid for,
   takes the amount off the supply and off the source balance as natural numbers.
 
+**`Approve`**, **`FreezeAccount`**, **`ThawAccount`** and **`CloseAccount`**, by an
+authority that signed and is not a multisig
+([`Approve.lean`](LeanToken/Proofs/Approve.lean),
+[`ToggleState.lean`](LeanToken/Proofs/ToggleState.lean),
+[`CloseAccount.lean`](LeanToken/Proofs/CloseAccount.lean)): an `entrypoint_usual`
+each.
+
+- An approval is refused, or sets the delegate and its allowance, replacing any
+  there were.
+- Freezing or thawing is refused, or changes the state of the account and nothing
+  else.
+- Closing is refused, or moves the lamports of the account to the destination and
+  hands the account back to the system program: no owner, no lamports, no data. A
+  frozen account can be closed; one that holds tokens cannot, unless they are
+  wrapped SOL; an ownerless one can by anybody, into the incinerator.
+
 Together `entrypoint_usual_mints` and `entrypoint_usual_burns` say that on these
 paths the supply moves by exactly what the balance does: the gap between a mint's
 supply and its tokens stays what it was.
@@ -154,8 +170,8 @@ the instruction then reads from it. That this payment leaves balances, supply an
 lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
 conservation for a delegate or for wrapped SOL.
 
-Nothing else is proved: not the other twenty-five instructions, not the checked
-forms of these three, and no other shape of input: an account in two roles, a
+Nothing else is proved: not the other twenty-one instructions, not the checked
+forms of these, and no other shape of input: an account in two roles, a
 multisig, an unsigned authority, extra accounts, `Batch`. Those are covered by the
 differential scenarios only.
 

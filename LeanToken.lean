@@ -4,3 +4,6 @@ import LeanToken.Proofs.TransferOutcome
 import LeanToken.Proofs.TransferUsual
 import LeanToken.Proofs.MintTo
 import LeanToken.Proofs.Burn
+import LeanToken.Proofs.Approve
+import LeanToken.Proofs.ToggleState
+import LeanToken.Proofs.CloseAccount
