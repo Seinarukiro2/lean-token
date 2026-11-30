@@ -80,7 +80,7 @@ end Parsed
     source      := p.first
     destination := p.second
     authority   := p.third
-    ix          := p.ix
+    ix          := pure p.ix
     verdict
   } { selfTransfer := p.second == p.first, sized := false }
 
@@ -138,7 +138,7 @@ end Parsed
     source      := p.first
     destination := p.third
     authority
-    ix          := p.ix
+    ix          := pure p.ix
     verdict     := ← p.verdict authority 4
   } { selfTransfer := p.third == p.first, sized := false }
     (some { mint := p.second, decimals := ← p.decimals })
@@ -325,6 +325,11 @@ end Parsed
 @[inline] def processGeneral (input : Ptr) : SolanaM Unit := do
   if (← Input.numAccounts input) < 3 then processFew input else processMany input
 
+/-- The byte where the discriminator is. With no data it is the first byte of the
+    program id, which always follows: the read is safe, but the byte means nothing
+    until the length of the data has been checked. -/
+@[inline] def discriminatorByte (ix : Ptr) : SolanaM UInt8 := loadU8 ix 8
+
 /-- The discriminator at `ix`, or one no instruction has when the data is empty. -/
 @[inline] def discriminatorAt (ix : Ptr) : SolanaM UInt8 := do
   if (← loadU64 ix 0) >= 1 then loadU8 ix 8 else pure 255
@@ -346,8 +351,11 @@ end Parsed
 where
   @[inline] finish (second third : AccountView) : SolanaM (Option Parsed) := do
     let thirdLen ← AccountView.dataLen third
-    if thirdLen == Multisig.size then return none
-    let ix := third + accountStride thirdLen
+    -- A wallet holds no data: the usual authority, and one constant away.
+    let ix ←
+      if thirdLen == 0 then pure (third + accountStride 0)
+      else if thirdLen == Multisig.size then return none
+      else pure (third + accountStride thirdLen)
     return some { input, second, third, rest := ix, ix }
 
 /-- `BurnChecked` for an authority that has approved. Outlined: inlined next to
@@ -377,11 +385,10 @@ where
     short. -/
 @[inline] def dispatchThree (p : Parsed) : SolanaM (Option Unit) := do
   let ixLen ← loadU64 p.ix 0
-  let discriminator ← discriminatorAt p.ix
+  let discriminator ← discriminatorByte p.ix
   let approved : Option UInt64 := some 0
-  -- Ordered by how common the instruction is; each test costs one compute unit.
-  if discriminator == CloseAccount.discriminator then
-    return some (← closeAccount p approved)
+  -- The length is tested once per group, before the byte is trusted. Within a
+  -- group the order is by how common the instruction is.
   if ixLen >= 9 then
     if discriminator == MintTo.discriminator then return some (← mintTo p approved none)
     if discriminator == Burn.discriminator then return some (← burn p approved none)
@@ -391,14 +398,17 @@ where
         return some (← mintTo p approved (some (← p.decimals)))
       if discriminator == Burn.checkedDiscriminator then
         return some (← processBurnCheckedSigned p)
-  if discriminator == ToggleState.freezeDiscriminator then
-    return some (← toggleState p approved true)
-  if discriminator == ToggleState.thawDiscriminator then
-    return some (← toggleState p approved false)
-  if discriminator == UnwrapLamports.discriminator then
-    return some (← processUnwrapLamportsSigned p)
-  if discriminator == WithdrawExcessLamports.discriminator then
-    return some (← processWithdrawExcessLamportsSigned p)
+  if ixLen >= 1 then
+    if discriminator == CloseAccount.discriminator then
+      return some (← closeAccount p approved)
+    if discriminator == ToggleState.freezeDiscriminator then
+      return some (← toggleState p approved true)
+    if discriminator == ToggleState.thawDiscriminator then
+      return some (← toggleState p approved false)
+    if discriminator == UnwrapLamports.discriminator then
+      return some (← processUnwrapLamportsSigned p)
+    if discriminator == WithdrawExcessLamports.discriminator then
+      return some (← processWithdrawExcessLamportsSigned p)
   return none
 
 /-- Exactly four accounts, none a duplicate: the accounts, with the fourth as
@@ -435,12 +445,15 @@ where
 /-- Two accounts: the initialize instructions that take two, or an instruction whose
     authority is the second account and has approved. -/
 @[inline] def dispatchTwo (first second : AccountView) (ix : Ptr) : SolanaM (Option Unit) := do
-  let discriminator ← discriminatorAt ix
+  let discriminator ← discriminatorByte ix
+  -- Each branch checks the length of the data before trusting the byte, itself or
+  -- in the instruction it runs.
   if discriminator == InitializeAccount.discriminator3 then
     if (← loadU64 ix 0) < InitializeAccount.Data.minLength then return none
     InitializeAccount.process first second (ix + InitializeAccount.Data.owner) ix none
     return some ()
   if discriminator == Revoke.discriminator then
+    if (← loadU64 ix 0) < 1 then return none
     if !(← hasApproved second) then return none
     Revoke.process first second (some 0)
     return some ()
@@ -448,11 +461,11 @@ where
     if !(← hasApproved second) then return none
     SetAuthority.process first second ix (some 0)
     return some ()
-  -- Here the second account is the rent sysvar.
   if discriminator == InitializeMint.discriminator then
     InitializeMint.process first ix (some second)
     return some ()
   if discriminator == SyncNative.discriminator then
+    if (← loadU64 ix 0) < 1 then return none
     SyncNative.process first ix (some second)
     return some ()
   return none
@@ -543,13 +556,14 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   else if numAccounts == 1 then
     let first := Input.firstAccount input
     let ix := first + accountStride (← AccountView.dataLen first)
-    let discriminator ← discriminatorAt ix
+    let discriminator ← discriminatorByte ix
     if discriminator == InitializeMint.discriminator2 then
       return ← InitializeMint.process first ix none
-    if discriminator == InitializeImmutableOwner.discriminator then
-      return ← InitializeImmutableOwner.process first
-    if discriminator == SyncNative.discriminator then
-      return ← processSyncNativeAlone first ix
+    if (← loadU64 ix 0) >= 1 then
+      if discriminator == InitializeImmutableOwner.discriminator then
+        return ← InitializeImmutableOwner.process first
+      if discriminator == SyncNative.discriminator then
+        return ← processSyncNativeAlone first ix
     processGeneral input
   else
     processGeneral input

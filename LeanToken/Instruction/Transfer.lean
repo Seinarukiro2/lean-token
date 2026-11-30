@@ -27,8 +27,10 @@ structure Context where
   /-- The outcome of `Authority.verdict` if already known; `none` if the authority
       is not `Multisig`-sized and its signature is still to be checked. -/
   verdict     : Option UInt64
-  /-- Address of the instruction-data length; data and program id follow. -/
-  ix          : Ptr
+  /-- Yields the address of the instruction-data length, which the data and the
+      program id follow. A computation rather than an address: only uncommon paths
+      need it, and the common one should not pay to have it at hand. -/
+  ix          : SolanaM Ptr
   amount      : UInt64
 
 /-- What the builder of a `Context` has already established. -/
@@ -39,6 +41,29 @@ structure Known where
 
 abbrev frameKnown     : Known := { selfTransfer := false, sized := true }
 abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
+
+/-- The address of the instruction-data length behind `authority`, where `base` is
+    that address if the authority holds no data. -/
+@[inline] def ixBehind (authority : AccountView) (base : Ptr) : SolanaM Ptr :=
+  return base + (((← AccountView.dataLen authority) + 7) &&& ABI.align8Mask)
+
+/-- Read the instruction data behind an authority holding `authorityLen` bytes with
+    `read`, given the address of the data length. `base` is that address if the
+    authority holds no data. `none` if the authority is `Multisig`-sized, or the
+    data does not start with `discriminator` or is shorter than `minLength`.
+
+    A wallet holds no data, which makes every address here a constant. -/
+@[inline] def parseData {α : Type} (base : Ptr) (authorityLen : UInt64) (discriminator : UInt8)
+    (minLength : UInt64) (read : Ptr → SolanaM α) : SolanaM (Option α) := do
+  if authorityLen == 0 then
+    if (← loadU64 base 0) < minLength then return none
+    if (← loadU8 base 8) != discriminator then return none
+    return some (← read base)
+  if authorityLen == Multisig.size then return none
+  let ix := base + ((authorityLen + 7) &&& ABI.align8Mask)
+  if (← loadU64 ix 0) < minLength then return none
+  if (← loadU8 ix 8) != discriminator then return none
+  return some (← read ix)
 
 /-- Given exactly three accounts: the first two are distinct 165-byte token accounts,
     the authority is not a duplicate, signed and is not `Multisig`-sized, and the
@@ -51,15 +76,12 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 destination ABI.accDupOffset) != ABI.nonDupMarker then return none
   if (← AccountView.dataLen destination) != TokenAccount.size then return none
   if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return none
-  let authorityLen ← AccountView.dataLen authority
-  if authorityLen == Multisig.size then return none
-  let ix := input + TransferFrame.ixLenBase + ((authorityLen + 7) &&& ABI.align8Mask)
-  let ixLen ← loadU64 ix 0
-  if ixLen < 9 then return none
-  if (← loadU8 ix 8) != discriminator then return none
-  let amount ← loadU64 ix 9
+  let base := input + TransferFrame.ixLenBase
+  let some amount ←
+    parseData base (← AccountView.dataLen authority) discriminator 9 (loadU64 · 9)
+    | return none
   return some {
-    source, destination, authority, ix, amount, verdict := some 0 }
+    source, destination, authority, amount, ix := ixBehind authority base, verdict := some 0 }
 
 /-- Given exactly four accounts: they are laid out as source, mint, destination and
     a non-duplicate authority that signed and is not `Multisig`-sized, and the data
@@ -75,16 +97,17 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 destination ABI.accDupOffset) != ABI.nonDupMarker then return none
   if (← AccountView.dataLen destination) != TokenAccount.size then return none
   if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return none
+  -- Unlike in `parseFrame`, a wallet as the authority is not singled out: the data
+  -- lies too far into the buffer for an instruction to address it at a constant
+  -- offset, so there is nothing to gain.
   let authorityLen ← AccountView.dataLen authority
   if authorityLen == Multisig.size then return none
   let ix := input + TransferCheckedFrame.ixLenBase + ((authorityLen + 7) &&& ABI.align8Mask)
-  let ixLen ← loadU64 ix 0
-  if ixLen < 10 then return none
+  if (← loadU64 ix 0) < 10 then return none
   if (← loadU8 ix 8) != checkedDiscriminator then return none
-  let amount ← loadU64 ix 9
-  let decimals ← loadU8 ix 17
   return some ({
-    source, destination, authority, ix, amount, verdict := some 0 }, { mint, decimals })
+    source, destination, authority, amount := ← loadU64 ix 9, ix := pure ix, verdict := some 0 },
+    { mint, decimals := ← loadU8 ix 17 })
 
 /-- The authority at `authority` and the instruction data after it, when that
     authority is not a duplicate, signed and is not `Multisig`-sized, and the data
@@ -109,7 +132,8 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 input TransferFrame.destination) != 0 then return none
   let some ix ← parseTail authority discriminator 9 | return none
   return some {
-    source, destination := source, authority, ix, amount := ← loadU64 ix 9, verdict := some 0 }
+    source, destination := source, authority, ix := pure ix, amount := ← loadU64 ix 9,
+    verdict := some 0 }
 
 /-- The same for `TransferChecked`: source, mint, the source again, authority. -/
 @[inline] def parseCheckedSelfFrame (input : Ptr) : SolanaM (Option (Context × MintCheck)) := do
@@ -122,43 +146,46 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 input TransferCheckedFrame.destination) != 0 then return none
   let some ix ← parseTail authority checkedDiscriminator 10 | return none
   return some ({
-    source, destination := source, authority, ix, amount := ← loadU64 ix 9, verdict := some 0 },
+    source, destination := source, authority, ix := pure ix, amount := ← loadU64 ix 9,
+    verdict := some 0 },
     { mint, decimals := ← loadU8 ix 17 })
 
-/-- Fail with the reason two states, not both `initialized`, rule out a transfer. -/
-@[inline] def rejectStates (srcState dstState : UInt8) : SolanaM Unit := do
-  requireValidState srcState
-  requireValidState dstState
-  SolanaM.fail TokenError.accountFrozen
+/-- Whether the state word is one of the two an initialized account normally has. -/
+@[inline] def isUsual (word : UInt16) : Bool := word == plainStateWord || word == nativeStateWord
 
-/-- Move the tokens and, for wrapped SOL, the lamports backing them. -/
-@[inline] def move (ctx : Context) (srcAmount : UInt64) : SolanaM Unit := do
-  let src := ctx.source
-  let dst := ctx.destination
-  let dstAmount ← loadU64 (fieldPtr dst TokenAccount.amount) 0
-  let dstAmount' ← checkedAdd64 dstAmount ctx.amount
-  let nativeTag ← loadU8 (fieldPtr src TokenAccount.nativeTag) 0
-  storeU64 (fieldPtr src TokenAccount.amount) 0 (srcAmount - ctx.amount)
-  storeU64 (fieldPtr dst TokenAccount.amount) 0 dstAmount'
-  if nativeTag == 1 then
-    let srcLamports ← checkedSub64 (← AccountView.lamports src) ctx.amount
-    let dstLamports ← checkedAdd64 (← AccountView.lamports dst) ctx.amount
-    AccountView.setLamports src srcLamports
-    AccountView.setLamports dst dstLamports
+/-- Fail unless a source state word and a destination state, which are not a usual
+    pair, still belong to two initialized accounts. Such a source has a byte other
+    than 0 or 1 in its wrapped-SOL tag, which reads as not wrapped. -/
+@[inline] def requireInitialized (srcWord : UInt16) (dstState : UInt8) : SolanaM Unit := do
+  let srcState := srcWord.toUInt8
+  if srcState != AccountState.initialized || dstState != AccountState.initialized then
+    requireValidState srcState
+    requireValidState dstState
+    SolanaM.fail TokenError.accountFrozen
+
+/-- Move the lamports that back wrapped SOL. -/
+@[inline] def moveLamports (ctx : Context) : SolanaM Unit := do
+  let srcLamports ← checkedSub64 (← AccountView.lamports ctx.source) ctx.amount
+  let dstLamports ← checkedAdd64 (← AccountView.lamports ctx.destination) ctx.amount
+  AccountView.setLamports ctx.source srcLamports
+  AccountView.setLamports ctx.destination dstLamports
 
 @[inline] def process (ctx : Context) (known : Known) (check : Option MintCheck := none) :
     SolanaM Unit := do
   let src := ctx.source
   let dst := ctx.destination
   let initialized := AccountState.initialized
-  let srcState ← loadState src known.sized
+  let srcWord ← loadStateWord src known.sized
   let srcAmount ← loadU64 (fieldPtr src TokenAccount.amount) 0
+  -- The state and the wrapped-SOL tag of the source are read as one word, so that
+  -- the usual accounts take a single comparison.
   if known.selfTransfer then
-    if srcState != initialized then rejectStates srcState srcState
+    if !isUsual srcWord then requireInitialized srcWord initialized
     SolanaM.require (srcAmount >= ctx.amount) TokenError.insufficientFunds
   else
     let dstState ← loadState dst known.sized
-    if srcState != initialized || dstState != initialized then rejectStates srcState dstState
+    if !isUsual srcWord || dstState != initialized then
+      requireInitialized srcWord dstState
     SolanaM.require (srcAmount >= ctx.amount) TokenError.insufficientFunds
     requireKeyEq (fieldPtr src TokenAccount.mint) (fieldPtr dst TokenAccount.mint)
       TokenError.mintMismatch
@@ -167,11 +194,20 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   Authority.requireSpend src ctx.authority ctx.verdict ctx.amount
     (consume := !known.selfTransfer)
   if known.selfTransfer then
-    requireOwnedByProgram src ctx.ix
-  else if ctx.amount == 0 then
-    requireOwnedByProgram src ctx.ix
-    requireOwnedByProgram dst ctx.ix
+    requireOwnedByProgram src (← ctx.ix)
   else
-    move ctx srcAmount
+    let dstAmount ← loadU64 (fieldPtr dst TokenAccount.amount) 0
+    let dstAmount' := dstAmount + ctx.amount
+    if dstAmount' <= dstAmount then
+      -- The balance did not grow: the amount is zero, or the sum wrapped around.
+      -- One comparison on the common path covers both.
+      SolanaM.require (ctx.amount == 0) Err.arithmeticOverflow
+      let ix ← ctx.ix
+      requireOwnedByProgram src ix
+      requireOwnedByProgram dst ix
+    else
+      storeU64 (fieldPtr src TokenAccount.amount) 0 (srcAmount - ctx.amount)
+      storeU64 (fieldPtr dst TokenAccount.amount) 0 dstAmount'
+      if srcWord == nativeStateWord then moveLamports ctx
 
 end LeanToken.Transfer

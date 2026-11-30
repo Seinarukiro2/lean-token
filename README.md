@@ -20,46 +20,46 @@ The usual shape of each instruction, with distinct accounts and one signer:
 
 | Instruction | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` | **67 CU** | 76 CU |
-| `TransferChecked` | **89 CU** | 105 CU |
-| `MintTo` | **87 CU** | 119 CU |
-| `MintToChecked` | **94 CU** | 161 CU |
-| `Burn` | **106 CU** | 123 CU |
-| `BurnChecked` | **123 CU** | 126 CU |
-| `Approve` | **73 CU** | 126 CU |
-| `ApproveChecked` | **110 CU** | 163 CU |
+| `Transfer` | **62 CU** | 76 CU |
+| `TransferChecked` | **86 CU** | 105 CU |
+| `MintTo` | **80 CU** | 119 CU |
+| `MintToChecked` | **88 CU** | 161 CU |
+| `Burn` | **101 CU** | 123 CU |
+| `BurnChecked` | **110 CU** | 126 CU |
+| `Approve` | **66 CU** | 126 CU |
+| `ApproveChecked` | **109 CU** | 163 CU |
 | `Revoke` | **63 CU** | 108 CU |
-| `SetAuthority`, account owner | **86 CU** | 123 CU |
-| `FreezeAccount` | **81 CU** | 145 CU |
-| `ThawAccount` | **82 CU** | 141 CU |
-| `CloseAccount` | **87 CU** | 118 CU |
-| `InitializeMint2` | **181 CU** | 201 CU |
-| `InitializeAccount3` | **222 CU** | 235 CU |
-| `InitializeMint` | **83 CU** | 87 CU |
+| `SetAuthority`, account owner | **80 CU** | 123 CU |
+| `FreezeAccount` | **74 CU** | 145 CU |
+| `ThawAccount` | **75 CU** | 141 CU |
+| `CloseAccount` | **79 CU** | 118 CU |
+| `InitializeMint2` | **179 CU** | 201 CU |
+| `InitializeAccount3` | **219 CU** | 235 CU |
+| `InitializeMint` | **81 CU** | 87 CU |
 | `InitializeAccount` | **141 CU** | 150 CU |
-| `InitializeAccount2` | **161 CU** | 168 CU |
+| `InitializeAccount2` | **159 CU** | 168 CU |
 | `InitializeImmutableOwner` | **24 CU** | 38 CU |
-| `SyncNative` | **188 CU** | 201 CU |
-| `UnwrapLamports` | **105 CU** | 139 CU |
-| `WithdrawExcessLamports` | **223 CU** | 274 CU |
+| `SyncNative` | **186 CU** | 201 CU |
+| `UnwrapLamports` | **91 CU** | 139 CU |
+| `WithdrawExcessLamports` | **216 CU** | 274 CU |
 
 Some less common shapes have a loop-free path of their own:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` to the same account | **73 CU** | 124 CU |
-| `TransferChecked` to the same account | **108 CU** | 158 CU |
-| `Burn` from a system-owned account, unsigned | **104 CU** | 107 CU |
-| `CloseAccount` of a system-owned account, unsigned | **96 CU** | 118 CU |
+| `Transfer` to the same account | **72 CU** | 124 CU |
+| `TransferChecked` to the same account | **107 CU** | 158 CU |
+| `Burn` from a system-owned account, unsigned | **105 CU** | 107 CU |
+| `CloseAccount` of a system-owned account, unsigned | **90 CU** | 118 CU |
 
 Everything else goes through a general account walk and is slower than `p-token`:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` with an extra account | 171 CU | **139 CU** |
-| `Transfer`, authority is also the source | 198 CU | **134 CU** |
-| `TransferChecked` with an extra account | 226 CU | **158 CU** |
-| `Transfer`, multisig 2 of 3 | 383 CU | **313 CU** |
+| `Transfer` with an extra account | 181 CU | **139 CU** |
+| `Transfer`, authority is also the source | 200 CU | **134 CU** |
+| `TransferChecked` with an extra account | 234 CU | **158 CU** |
+| `Transfer`, multisig 2 of 3 | 389 CU | **313 CU** |
 | `MintTo`, multisig 2 of 3 | 355 CU | **282 CU** |
 | `CloseAccount`, multisig 2 of 3 | 352 CU | **269 CU** |
 | `InitializeMultisig2`, 2 of 3 | 342 CU | **304 CU** |

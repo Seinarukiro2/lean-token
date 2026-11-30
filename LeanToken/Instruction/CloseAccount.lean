@@ -36,9 +36,14 @@ structure Context where
   let src := ctx.source
   let dst := ctx.destination
   SolanaM.require (src != dst) Err.invalidAccountData
-  let state ← loadState src false
-  if state != AccountState.initialized then requireValidState state
-  if (← loadU8 (fieldPtr src TokenAccount.nativeTag) 0) != 1 then
+  -- Only wrapped SOL may be closed with a balance. The usual account, initialized
+  -- and not wrapped, is told by one comparison of its state word.
+  let word ← loadStateWord src false
+  let mut mustBeEmpty := true
+  if word != plainStateWord then
+    if word.toUInt8 != AccountState.initialized then requireValidState word.toUInt8
+    mustBeEmpty := word.toUInt64 >>> 8 != 1
+  if mustBeEmpty then
     SolanaM.require ((← loadU64 (fieldPtr src TokenAccount.amount) 0) == 0)
       TokenError.nonNativeHasBalance
   if ← ownerIsSystemOrIncinerator src then

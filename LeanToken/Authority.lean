@@ -97,10 +97,9 @@ decreasing_by exact UInt64.toNat_pred_lt h
     delegated allowance, or else by its owner. `consume` draws the allowance down. -/
 @[inline] def requireSpend (src authority : AccountView) (verdict? : Option UInt64)
     (amount : UInt64) (consume : Bool) : SolanaM Unit := do
-  let authorityKey := AccountView.keyPtr authority
   let mut byDelegate := false
   if (← loadU8 (fieldPtr src TokenAccount.delegateTag) 0) == 1 then
-    byDelegate ← keyEq (fieldPtr src TokenAccount.delegate) authorityKey
+    byDelegate ← keyEq (fieldPtr src TokenAccount.delegate) (AccountView.keyPtr authority)
   if byDelegate then
     requireApproval authority verdict?
     let allowance ← loadU64 (fieldPtr src TokenAccount.delegatedAmount) 0
@@ -110,7 +109,8 @@ decreasing_by exact UInt64.toNat_pred_lt h
       if allowance == amount then
         storeU8 (fieldPtr src TokenAccount.delegateTag) 0 0
   else
-    requireKeyEq (fieldPtr src TokenAccount.owner) authorityKey TokenError.ownerMismatch
+    requireKeyEq (fieldPtr src TokenAccount.owner) (AccountView.keyPtr authority)
+      TokenError.ownerMismatch
     requireApproval authority verdict?
 
 /-- Require that the key at `expected` is `authority` and that it approved. -/

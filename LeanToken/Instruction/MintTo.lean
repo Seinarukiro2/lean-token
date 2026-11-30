@@ -28,26 +28,25 @@ structure Context where
 @[inline] def process (ctx : Context) (decimals : Option UInt8 := none) : SolanaM Unit := do
   let mint := ctx.mint
   let dst := ctx.destination
-  requireUsable dst
-  SolanaM.require ((← loadU8 (fieldPtr dst TokenAccount.nativeTag) 0) != 1)
-    TokenError.nativeNotSupported
+  requirePlain dst
   requireKeyEq (AccountView.keyPtr mint) (fieldPtr dst TokenAccount.mint)
     TokenError.mintMismatch
-  requireMint mint false
-  if let some decimals := decimals then
-    SolanaM.require ((← loadU8 (fieldPtr mint Mint.decimals) 0) == decimals)
-      TokenError.mintDecimalsMismatch
+  match decimals with
+  | none          => requireMint mint false
+  | some decimals => requireMintWithDecimals mint decimals false
   SolanaM.require ((← loadU8 (fieldPtr mint Mint.authorityTag) 0) == 1) TokenError.fixedSupply
   requireKeyEq (fieldPtr mint Mint.authority) (AccountView.keyPtr ctx.authority)
     TokenError.ownerMismatch
   Authority.requireApproval ctx.authority ctx.verdict
-  if ctx.amount == 0 then
+  let supply ← loadU64 (fieldPtr mint Mint.supply) 0
+  let supply' := supply + ctx.amount
+  if supply' <= supply then
+    -- The supply did not grow: the amount is zero, or the sum wrapped around. One
+    -- comparison on the common path covers both.
+    SolanaM.require (ctx.amount == 0) TokenError.overflow
     requireOwnedByProgram mint ctx.ix
     requireOwnedByProgram dst ctx.ix
   else
-    let supply ← loadU64 (fieldPtr mint Mint.supply) 0
-    let supply' := supply + ctx.amount
-    SolanaM.require (supply' >= supply) TokenError.overflow
     let dstAmount ← loadU64 (fieldPtr dst TokenAccount.amount) 0
     let dstAmount' := dstAmount + ctx.amount
     SolanaM.require (dstAmount' >= dstAmount) TokenError.overflow

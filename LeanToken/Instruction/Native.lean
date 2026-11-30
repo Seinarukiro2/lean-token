@@ -11,6 +11,19 @@ import LeanToken.Authority
 
 open LeanSVM
 
+namespace LeanToken
+
+open Layout in
+/-- Require a wrapped-SOL token account, frozen or not. The usual one takes one
+    comparison of its state word. -/
+@[inline] def requireWrapped (acc : AccountView) : SolanaM Unit := do
+  let word ← loadStateWord acc false
+  if word != nativeStateWord then
+    if word.toUInt8 != AccountState.initialized then requireValidState word.toUInt8
+    SolanaM.require (word.toUInt64 >>> 8 == 1) TokenError.nonNativeNotSupported
+
+end LeanToken
+
 namespace LeanToken.SyncNative
 
 open Layout
@@ -21,10 +34,7 @@ abbrev discriminator : UInt8 := 17
 @[inline] def process (account : AccountView) (ix : Ptr) (rent : RentSource) : SolanaM Unit := do
   requireOwnedByProgram account ix
   let minimum ← rentExemptMinimum (← AccountView.dataLen account) rent
-  let state ← loadState account false
-  if state != AccountState.initialized then requireValidState state
-  SolanaM.require ((← loadU8 (fieldPtr account TokenAccount.nativeTag) 0) == 1)
-    TokenError.nonNativeNotSupported
+  requireWrapped account
   let lamports ← AccountView.lamports account
   SolanaM.require (lamports >= minimum) TokenError.overflow
   storeU64 (fieldPtr account TokenAccount.nativeReserve) 0 minimum
@@ -61,10 +71,7 @@ structure Context where
   let src := ctx.source
   let dst := ctx.destination
   requireData ctx.ix
-  let state ← loadState src false
-  if state != AccountState.initialized then requireValidState state
-  SolanaM.require ((← loadU8 (fieldPtr src TokenAccount.nativeTag) 0) == 1)
-    TokenError.nonNativeNotSupported
+  requireWrapped src
   let balance ← loadU64 (fieldPtr src TokenAccount.amount) 0
   let mut amount := balance
   if (← loadU8 ctx.ix 9) != 0 then
@@ -103,10 +110,10 @@ structure Context where
 @[inline] def authorize (ctx : Context) (dataLen : UInt64) : SolanaM Unit := do
   let src := ctx.source
   if dataLen == TokenAccount.size then
-    let state ← loadU8 (fieldPtr src TokenAccount.state) 0
-    if state != AccountState.initialized then requireValidState state
-    SolanaM.require ((← loadU8 (fieldPtr src TokenAccount.nativeTag) 0) != 1)
-      TokenError.nativeNotSupported
+    let word ← loadStateWord src true
+    if word != plainStateWord then
+      if word.toUInt8 != AccountState.initialized then requireValidState word.toUInt8
+      SolanaM.require (word.toUInt64 >>> 8 != 1) TokenError.nativeNotSupported
     Authority.requireOwner (fieldPtr src TokenAccount.owner) ctx.authority ctx.verdict
   else if dataLen == Mint.size then
     requireMint src true

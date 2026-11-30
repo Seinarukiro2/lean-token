@@ -34,6 +34,17 @@ namespace Mint
   abbrev freezeAuth    : UInt64 := 50
 end Mint
 
+/-- The state byte and the byte after it, the first of the wrapped-SOL tag, read
+    together as a `u16`: this value for an initialized account that is not wrapped
+    SOL, which lets one comparison stand for two. -/
+abbrev plainStateWord  : UInt16 := 0x0001
+/-- The same for an initialized account that is wrapped SOL. -/
+abbrev nativeStateWord : UInt16 := 0x0101
+
+/-- A mint's initialized flag and the first byte of its freeze-authority tag, read
+    together as a `u16`, when both are set. -/
+abbrev initializedWithFreezeAuthority : UInt16 := 0x0101
+
 namespace AccountState
   abbrev uninitialized : UInt8 := 0
   abbrev initialized   : UInt8 := 1

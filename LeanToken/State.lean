@@ -12,6 +12,13 @@ open Layout
     SolanaM.require ((← AccountView.dataLen acc) == TokenAccount.size) Err.invalidAccountData
   loadU8 (fieldPtr acc TokenAccount.state) 0
 
+/-- The state byte of the token account `acc` together with the first byte of its
+    wrapped-SOL tag. See `plainStateWord`. -/
+@[inline] def loadStateWord (acc : AccountView) (sized : Bool) : SolanaM UInt16 := do
+  if !sized then
+    SolanaM.require ((← AccountView.dataLen acc) == TokenAccount.size) Err.invalidAccountData
+  loadU16 (fieldPtr acc TokenAccount.state) 0
+
 @[inline] def requireValidState (state : UInt8) : SolanaM Unit := do
   SolanaM.require (state != AccountState.uninitialized) Err.uninitializedAccount
   SolanaM.require (state <= AccountState.frozen) Err.invalidAccountData
@@ -31,6 +38,31 @@ open Layout
     SolanaM.require (initialized == 0) Err.invalidAccountData
     SolanaM.fail Err.uninitializedAccount
 
+/-- Require an initialized, unfrozen token account that is not wrapped SOL. The
+    usual account takes one comparison. -/
+@[inline] def requirePlain (acc : AccountView) : SolanaM Unit := do
+  let word ← loadStateWord acc false
+  if word != plainStateWord then
+    let state := word.toUInt8
+    if state != AccountState.initialized then
+      requireValidState state
+      SolanaM.fail TokenError.accountFrozen
+    SolanaM.require (word != nativeStateWord) TokenError.nativeNotSupported
+
+/-- Require an initialized mint with the given `decimals`. The two bytes are
+    adjacent and read as one word, so the usual mint takes one comparison. -/
+@[inline] def requireMintWithDecimals (mint : AccountView) (decimals : UInt8) (sized : Bool) :
+    SolanaM Unit := do
+  if !sized then
+    SolanaM.require ((← AccountView.dataLen mint) == Mint.size) Err.invalidAccountData
+  let word := (← loadU16 (fieldPtr mint Mint.decimals) 0).toUInt64
+  if word != (decimals.toUInt64 ||| 0x100) then
+    let initialized ← loadU8 (fieldPtr mint Mint.isInitialized) 0
+    if initialized != 1 then
+      SolanaM.require (initialized == 0) Err.invalidAccountData
+      SolanaM.fail Err.uninitializedAccount
+    SolanaM.fail TokenError.mintDecimalsMismatch
+
 /-- The mint and decimals a checked instruction must agree with. -/
 structure MintCheck where
   mint     : AccountView
@@ -42,9 +74,7 @@ structure MintCheck where
     SolanaM Unit := do
   requireKeyEq (AccountView.keyPtr check.mint) (fieldPtr acc TokenAccount.mint)
     TokenError.mintMismatch
-  requireMint check.mint sized
-  SolanaM.require ((← loadU8 (fieldPtr check.mint Mint.decimals) 0) == check.decimals)
-    TokenError.mintDecimalsMismatch
+  requireMintWithDecimals check.mint check.decimals sized
 
 /-- The runtime checks ownership only on write, so paths that write nothing check it here. -/
 @[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
