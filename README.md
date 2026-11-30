@@ -103,7 +103,7 @@ on top of upstream.
 
 ## What is proved
 
-For twelve instructions in their usual shape, the proofs state what the program's
+For thirteen instructions in their usual shape, the proofs state what the program's
 entrypoint does with every input: the error it fails with, or the machine state it
 leaves. Each `entrypoint_usual` says that the entrypoint returns exactly the
 `Spec.outcome` defined beside it, and each `Spec.refusal` lists what is refused
@@ -123,6 +123,14 @@ is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
   nothing.
 - `entrypoint_plain_conserves`: a transfer by the owner that succeeds preserves the
   sum of the two balances as natural numbers.
+
+**`TransferChecked`**, between two distinct token accounts of the mint it names, by
+an authority that signed and is not a multisig
+([`TransferChecked.lean`](LeanToken/Proofs/TransferChecked.lean)):
+
+- `entrypoint_usual_checked`: the same outcome as for `Transfer`, with one more
+  refusal: the mint or its decimals are not as stated. It rests on `process_framed`,
+  which says what a transfer does on accounts wherever in the input they are.
 
 **`MintTo`** and **`MintToChecked`**, by an authority that signed and is not a
 multisig ([`MintTo.lean`](LeanToken/Proofs/MintTo.lean)):
@@ -178,10 +186,9 @@ the instruction then reads from it. That this payment leaves balances, supply an
 lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
 conservation for a delegate or for wrapped SOL.
 
-Nothing else is proved: not `TransferChecked` nor the other fifteen instructions,
-and no other shape of input: an account in two roles, a
-multisig, an unsigned authority, extra accounts, `Batch`. Those are covered by the
-differential scenarios only.
+Nothing else is proved: not the other fifteen instructions, and no other shape of
+input: an account in two roles, a multisig, an unsigned authority, extra accounts,
+`Batch`. Those are covered by the differential scenarios only.
 
 ### Assumptions
 

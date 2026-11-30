@@ -9,3 +9,4 @@ import LeanToken.Proofs.ToggleState
 import LeanToken.Proofs.CloseAccount
 import LeanToken.Proofs.Revoke
 import LeanToken.Proofs.SetAuthority
+import LeanToken.Proofs.TransferChecked
