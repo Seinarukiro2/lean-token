@@ -1,8 +1,11 @@
+mod approve;
 mod burn;
 mod close_account;
 mod initialize_account;
 mod initialize_mint;
 mod mint_to;
+mod set_authority;
+mod toggle_state;
 mod transfer;
 mod transfer_checked;
 
@@ -138,6 +141,13 @@ pub fn wallet(address: Address) -> (Address, AccountSpec) {
     (address, AccountSpec { lamports: 1_000_000, data: vec![], owner: Owner::Other(SYSTEM_PROGRAM_ID) })
 }
 
+/// Instruction data: a discriminator, a `u64` and a `u8`.
+pub fn checked_data(discriminator: u8, amount: u64, decimals: u8) -> Vec<u8> {
+    let mut data = amount_data(discriminator, amount);
+    data.push(decimals);
+    data
+}
+
 /// Instruction data: a discriminator followed by a `u64`.
 pub fn amount_data(discriminator: u8, amount: u64) -> Vec<u8> {
     let mut data = vec![discriminator];
@@ -149,6 +159,7 @@ pub fn amount_data(discriminator: u8, amount: u64) -> Vec<u8> {
 pub struct Fixture {
     pub owner: Keypair,
     pub mint_authority: Keypair,
+    pub freeze_authority: Keypair,
     pub mint_address: Address,
     pub mint: Mint,
     pub source_address: Address,
@@ -161,6 +172,7 @@ impl Fixture {
     pub fn new() -> Self {
         let owner = Keypair::new();
         let mint_authority = Keypair::new();
+        let freeze_authority = Keypair::new();
         let mint_address = Address::new_unique();
         let account = |amount| TokenAccount {
             mint: mint_address,
@@ -178,6 +190,7 @@ impl Fixture {
                 supply: 1_005,
                 decimals: 6,
                 initialized: 1,
+                freeze_authority: Some(freeze_authority.pubkey()),
             },
             source: account(1_000),
             destination: account(5),
@@ -186,6 +199,7 @@ impl Fixture {
             mint_address,
             owner,
             mint_authority,
+            freeze_authority,
         }
     }
 
@@ -222,6 +236,11 @@ pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
         ("MintTo", mint_to::all()),
         ("Burn", burn::all()),
         ("CloseAccount", close_account::all()),
+        ("Approve", approve::approve()),
+        ("ApproveChecked", approve::approve_checked()),
+        ("Revoke", approve::revoke()),
+        ("FreezeAccount, ThawAccount", toggle_state::all()),
+        ("SetAuthority", set_authority::all()),
         ("InitializeMint2", initialize_mint::all()),
         ("InitializeAccount3", initialize_account::all()),
     ]

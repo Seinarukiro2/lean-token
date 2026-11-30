@@ -1,5 +1,5 @@
 use {
-    super::{amount_data, Expect, Fixture, MultisigSetup, Owner, Scenario, SYSTEM_PROGRAM_ID},
+    super::{amount_data, checked_data, Expect, Fixture, MultisigSetup, Owner, Scenario, SYSTEM_PROGRAM_ID},
     crate::state::RENT_EXEMPT_LAMPORTS,
     solana_address::Address,
     solana_instruction::account_meta::AccountMeta,
@@ -70,6 +70,14 @@ pub fn all() -> Vec<Scenario> {
             build("multisig, one signature short", &fixture, multisig.address, None)
                 .with_multisig(multisig)
         },
+        by_authority("checked", |_| {}).edit(|s| s.data = checked_data(14, 100, 6)),
+        by_authority("checked, wrong decimals", |_| {}).edit(|s| s.data = checked_data(14, 100, 5)),
+        by_authority("checked, truncated decimals", |_| {}).edit(|s| s.data = amount_data(14, 100)),
+        by_authority("checked, two accounts", |_| {}).edit(|s| {
+            s.data = checked_data(14, 100, 6);
+            s.metas.pop();
+            s.signers.clear();
+        }),
         by_authority("destination balance overflow", |f| f.destination.amount = u64::MAX).stricter(),
     ]
 }

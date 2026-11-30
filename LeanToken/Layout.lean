@@ -87,7 +87,9 @@ end IncineratorId
 
 /-- The first two header bytes of a serialized account, read as a `u16`, when it is
     not a duplicate (`0xFF`) and signed the transaction (`1`). -/
-abbrev signedNonDupHeader : UInt16 := 0x01FF
+abbrev signedNonDupHeader   : UInt16 := 0x01FF
+/-- The same for an account that did not sign. -/
+abbrev unsignedNonDupHeader : UInt16 := 0x00FF
 
 /- Input-buffer offsets that are fixed once the first two accounts are distinct
     165-byte token accounts. -/
@@ -99,9 +101,16 @@ namespace TransferFrame
   /-- Instruction-data length, before adding the aligned authority data length. -/
   abbrev ixLenBase   : UInt64 := 0x7a78
 
+  /-- A transfer to the source itself: the destination entry is an 8-byte duplicate
+      marker, so the authority follows it directly. -/
+  abbrev selfAuthority : UInt64 := 0x2918
+  abbrev selfIxLenBase : UInt64 := 0x5178
+
   theorem destination_eq : destination = source + accountStride TokenAccount.size := by decide
   theorem authority_eq : authority = destination + accountStride TokenAccount.size := by decide
   theorem ixLenBase_eq : ixLenBase = authority + accountStride 0 := by decide
+  theorem selfAuthority_eq : selfAuthority = destination + 8 := by decide
+  theorem selfIxLenBase_eq : selfIxLenBase = selfAuthority + accountStride 0 := by decide
 end TransferFrame
 
 /- The same for `TransferChecked`: source, mint, destination, authority. -/
@@ -112,6 +121,11 @@ namespace TransferCheckedFrame
   abbrev authority   : UInt64 := 0x7ad0
   abbrev ixLenBase   : UInt64 := 0xa330
 
+  abbrev selfAuthority : UInt64 := 0x51d0
+  abbrev selfIxLenBase : UInt64 := 0x7a30
+
+  theorem selfAuthority_eq : selfAuthority = destination + 8 := by decide
+  theorem selfIxLenBase_eq : selfIxLenBase = selfAuthority + accountStride 0 := by decide
   theorem mint_eq : mint = source + accountStride TokenAccount.size := by decide
   theorem destination_eq : destination = mint + accountStride Mint.size := by decide
   theorem authority_eq : authority = destination + accountStride TokenAccount.size := by decide

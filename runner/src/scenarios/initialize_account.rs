@@ -25,7 +25,7 @@ fn build(name: &'static str, mint: Address) -> Scenario {
             ),
             mint_account(
                 mint,
-                &Mint { authority: None, supply: 0, decimals: 6, initialized: 1 },
+                &Mint { authority: None, supply: 0, decimals: 6, initialized: 1, freeze_authority: None },
             ),
         ],
         metas: vec![AccountMeta::new(account, false), AccountMeta::new_readonly(mint, false)],

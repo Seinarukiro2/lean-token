@@ -17,7 +17,10 @@ namespace TokenError
   abbrev nativeNotSupported   : UInt64 := 10
   abbrev nonNativeHasBalance  : UInt64 := 11
   abbrev invalidInstruction   : UInt64 := 12
+  abbrev invalidState         : UInt64 := 13
   abbrev overflow             : UInt64 := 14
+  abbrev authorityTypeNotSupported : UInt64 := 15
+  abbrev mintCannotFreeze     : UInt64 := 16
   abbrev accountFrozen        : UInt64 := 17
   abbrev mintDecimalsMismatch : UInt64 := 18
 end TokenError

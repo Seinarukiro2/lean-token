@@ -1,6 +1,6 @@
 use {
     super::{
-        amount_data, Expect, Fixture, MultisigSetup, Owner, Scenario, INCINERATOR_ID,
+        amount_data, checked_data, Expect, Fixture, MultisigSetup, Owner, Scenario, INCINERATOR_ID,
         SYSTEM_PROGRAM_ID,
     },
     crate::state::RENT_EXEMPT_LAMPORTS,
@@ -80,6 +80,9 @@ pub fn all() -> Vec<Scenario> {
             let fixture = Fixture::new().with(|f| f.source.owner = multisig.address);
             build("multisig 2 of 3", &fixture, multisig.address, None).with_multisig(multisig)
         },
+        by_owner("checked", |_| {}).edit(|s| s.data = checked_data(15, 100, 6)),
+        by_owner("checked, wrong decimals", |_| {}).edit(|s| s.data = checked_data(15, 100, 5)),
+        by_owner("checked, truncated decimals", |_| {}).edit(|s| s.data = amount_data(15, 100)),
         by_owner("supply below the amount", |f| f.mint.supply = 50).stricter(),
     ]
 }

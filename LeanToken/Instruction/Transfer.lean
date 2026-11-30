@@ -31,18 +31,14 @@ structure Context where
   ix          : Ptr
   amount      : UInt64
 
-/-- The mint and decimals a `TransferChecked` must agree with. -/
-structure MintCheck where
-  mint     : AccountView
-  decimals : UInt8
-
 /-- What the builder of a `Context` has already established. -/
 structure Known where
   selfTransfer : Bool
   /-- Source, destination and mint hold exactly the bytes of their record. -/
   sized        : Bool
 
-abbrev frameKnown : Known := { selfTransfer := false, sized := true }
+abbrev frameKnown     : Known := { selfTransfer := false, sized := true }
+abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
 
 /-- Given exactly three accounts: the first two are distinct 165-byte token accounts,
     the authority is not a duplicate, signed and is not `Multisig`-sized, and the
@@ -90,19 +86,50 @@ abbrev frameKnown : Known := { selfTransfer := false, sized := true }
   return some ({
     source, destination, authority, ix, amount, verdict := some 0 }, { mint, decimals })
 
+/-- The authority at `authority` and the instruction data after it, when that
+    authority is not a duplicate, signed and is not `Multisig`-sized, and the data
+    starts with `discriminator` and holds at least `minLength` bytes. Returns the
+    address of the instruction-data length. -/
+@[inline] def parseTail (authority : AccountView) (discriminator : UInt8) (minLength : UInt64) :
+    SolanaM (Option Ptr) := do
+  if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return none
+  let authorityLen ← AccountView.dataLen authority
+  if authorityLen == Multisig.size then return none
+  let ix := authority + accountStride 0 + ((authorityLen + 7) &&& ABI.align8Mask)
+  if (← loadU64 ix 0) < minLength then return none
+  if (← loadU8 ix 8) != discriminator then return none
+  return some ix
+
+/-- Given exactly three accounts: a 165-byte token account, itself again as the
+    destination, and an authority as in `parseFrame`, with `Transfer` data. -/
+@[inline] def parseSelfFrame (input : Ptr) : SolanaM (Option Context) := do
+  let source    := input + TransferFrame.source
+  let authority := input + TransferFrame.selfAuthority
+  if (← AccountView.dataLen source) != TokenAccount.size then return none
+  if (← loadU8 input TransferFrame.destination) != 0 then return none
+  let some ix ← parseTail authority discriminator 9 | return none
+  return some {
+    source, destination := source, authority, ix, amount := ← loadU64 ix 9, verdict := some 0 }
+
+/-- The same for `TransferChecked`: source, mint, the source again, authority. -/
+@[inline] def parseCheckedSelfFrame (input : Ptr) : SolanaM (Option (Context × MintCheck)) := do
+  let source    := input + TransferCheckedFrame.source
+  let mint      := input + TransferCheckedFrame.mint
+  let authority := input + TransferCheckedFrame.selfAuthority
+  if (← AccountView.dataLen source) != TokenAccount.size then return none
+  if (← loadU8 mint ABI.accDupOffset) != ABI.nonDupMarker then return none
+  if (← AccountView.dataLen mint) != Mint.size then return none
+  if (← loadU8 input TransferCheckedFrame.destination) != 0 then return none
+  let some ix ← parseTail authority checkedDiscriminator 10 | return none
+  return some ({
+    source, destination := source, authority, ix, amount := ← loadU64 ix 9, verdict := some 0 },
+    { mint, decimals := ← loadU8 ix 17 })
+
 /-- Fail with the reason two states, not both `initialized`, rule out a transfer. -/
 @[inline] def rejectStates (srcState dstState : UInt8) : SolanaM Unit := do
   requireValidState srcState
   requireValidState dstState
   SolanaM.fail TokenError.accountFrozen
-
-@[inline] def requireMintMatches (src : AccountView) (check : MintCheck) (sized : Bool) :
-    SolanaM Unit := do
-  requireKeyEq (AccountView.keyPtr check.mint) (fieldPtr src TokenAccount.mint)
-    TokenError.mintMismatch
-  requireMint check.mint sized
-  SolanaM.require ((← loadU8 (fieldPtr check.mint Mint.decimals) 0) == check.decimals)
-    TokenError.mintDecimalsMismatch
 
 /-- Move the tokens and, for wrapped SOL, the lamports backing them. -/
 @[inline] def move (ctx : Context) (srcAmount : UInt64) : SolanaM Unit := do
@@ -139,7 +166,9 @@ abbrev frameKnown : Known := { selfTransfer := false, sized := true }
   -- A self-transfer checks a delegate's allowance without consuming it.
   Authority.requireSpend src ctx.authority ctx.verdict ctx.amount
     (consume := !known.selfTransfer)
-  if known.selfTransfer || ctx.amount == 0 then
+  if known.selfTransfer then
+    requireOwnedByProgram src ctx.ix
+  else if ctx.amount == 0 then
     requireOwnedByProgram src ctx.ix
     requireOwnedByProgram dst ctx.ix
   else

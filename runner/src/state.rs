@@ -73,6 +73,7 @@ pub struct Mint {
     pub supply: u64,
     pub decimals: u8,
     pub initialized: u8,
+    pub freeze_authority: Option<Address>,
 }
 
 impl Mint {
@@ -87,6 +88,10 @@ impl Mint {
         data[36..44].copy_from_slice(&self.supply.to_le_bytes());
         data[44] = self.decimals;
         data[45] = self.initialized;
+        if let Some(freeze_authority) = self.freeze_authority {
+            data[46] = 1;
+            data[50..82].copy_from_slice(freeze_authority.as_ref());
+        }
         data
     }
 }

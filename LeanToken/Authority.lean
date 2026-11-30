@@ -6,34 +6,41 @@ namespace LeanToken.Authority
 
 open Layout
 
-/-- Where to find the candidate multisig signers: the entries from `cursor` on,
-    which follow the first `skipped` accounts of `input`. -/
+/-- The candidate multisig signers: the accounts of `input` after its first
+    `skipped`. `rest` is the entry after the third account. -/
 structure Signers where
   input   : Ptr
-  cursor  : Ptr
+  rest    : Ptr
   skipped : UInt64
 
-/-- Set in the result of `matchSigners` when a registered signer was passed
-    without having signed. -/
+/-- The result of matching signers packs a set of matched slots in its low bits, the
+    number of approvals above them, and a flag for a registered signer that was
+    passed without having signed. -/
+abbrev approval    : UInt64 := 0x0000000100000000
 abbrev unsignedBit : UInt64 := 0x8000000000000000
 
-/-- Mark in `matched` every unmatched registered key equal to the signer's, starting
-    at `slot` (guarded by `bit`). A match that did not sign sets `unsignedBit`. -/
+/-- Match one signer against the `count` registered keys from `slot` on, the first
+    guarded by `bit`. Each unmatched slot holding its key counts once. -/
 def matchSigner (signer : AccountView) (slot : Ptr) (bit count matched : UInt64) :
     SolanaM UInt64 := do
   if h : count = 0 then
     return matched
   else
     let mut matched := matched
-    if matched &&& bit == 0 then
-      if ← keyEq slot (AccountView.keyPtr signer) then
-        matched := matched ||| (if ← AccountView.isSigner signer then bit else unsignedBit)
+    if ← keyEq slot (AccountView.keyPtr signer) then
+      if matched &&& bit == 0 then
+        matched ←
+          if ← AccountView.isSigner signer then pure ((matched ||| bit) + approval)
+          else pure (matched ||| unsignedBit)
     matchSigner signer (slot + ABI.pubkeySize) (bit <<< 1) (count - 1) matched
 termination_by count.toNat
 decreasing_by exact UInt64.toNat_pred_lt h
 
-def matchSigners (multisig : AccountView) (slots : UInt64) (first : AccountView)
-    (cursor : Ptr) (count matched : UInt64) : SolanaM UInt64 := do
+/-- Match each of the `count` entries from `cursor` on against the multisig's
+    registered keys. `first` is the first serialized account, from which duplicate
+    entries are resolved. -/
+def matchSigners (multisig first : AccountView) (cursor : Ptr) (count matched : UInt64) :
+    SolanaM UInt64 := do
   if h : count = 0 then
     return matched
   else
@@ -41,23 +48,12 @@ def matchSigners (multisig : AccountView) (slots : UInt64) (first : AccountView)
     let signer ←
       if marker == ABI.nonDupMarker then pure cursor
       else skipEntries first marker.toUInt64
+    let slots := (← loadU8 (fieldPtr multisig Multisig.count) 0).toUInt64
     let matched ← matchSigner signer (fieldPtr multisig Multisig.signers) 1 slots matched
-    matchSigners multisig slots first (← nextEntry cursor) (count - 1) matched
+    matchSigners multisig first (← nextEntry cursor) (count - 1) matched
 termination_by count.toNat
 decreasing_by exact UInt64.toNat_pred_lt h
 
-/-- Population count, clearing the lowest set bit per step. -/
-def countBits (bits fuel acc : UInt64) : SolanaM UInt64 := do
-  if h : fuel = 0 then
-    return acc
-  else if bits == 0 then
-    return acc
-  else
-    countBits (bits &&& (bits - 1)) (fuel - 1) (acc + 1)
-termination_by fuel.toNat
-decreasing_by exact UInt64.toNat_pred_lt h
-
-/-- Whether `authority` is a multisig: `Multisig`-sized and owned by a token program. -/
 @[inline] def isMultisig (authority : AccountView) (ix : Ptr) : SolanaM Bool := do
   if (← AccountView.dataLen authority) != Multisig.size then return false
   if ← keyEq (AccountView.ownerPtr authority) (← programIdAfter ix) then return true
@@ -79,11 +75,14 @@ decreasing_by exact UInt64.toNat_pred_lt h
   if slots > Multisig.maxSigners then return Err.invalidAccountData
   let count := (← Input.numAccounts signers.input) - signers.skipped
   let first := Input.firstAccount signers.input
-  let matched ← matchSigners authority slots first signers.cursor count 0
+  let cursor ←
+    if signers.skipped == 3 then pure signers.rest
+    else if signers.skipped == 4 then nextEntry signers.rest
+    else skipEntries first signers.skipped
+  let matched ← matchSigners authority first cursor count 0
   if matched >= unsignedBit then return Err.missingRequiredSignature
-  let approvals ← countBits matched Multisig.maxSigners 0
   let required := (← loadU8 (fieldPtr authority Multisig.required) 0).toUInt64
-  return if approvals >= required then 0 else Err.missingRequiredSignature
+  return if matched >>> 32 >= required then 0 else Err.missingRequiredSignature
 
 /-- Require the approval of `authority`. With `none` it must have signed, which is
     all there is to check when it is not `Multisig`-sized; otherwise the given
@@ -113,5 +112,11 @@ decreasing_by exact UInt64.toNat_pred_lt h
   else
     requireKeyEq (fieldPtr src TokenAccount.owner) authorityKey TokenError.ownerMismatch
     requireApproval authority verdict?
+
+/-- Require that the key at `expected` is `authority` and that it approved. -/
+@[inline] def requireOwner (expected : Ptr) (authority : AccountView) (verdict? : Option UInt64) :
+    SolanaM Unit := do
+  requireKeyEq expected (AccountView.keyPtr authority) TokenError.ownerMismatch
+  requireApproval authority verdict?
 
 end LeanToken.Authority

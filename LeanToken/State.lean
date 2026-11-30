@@ -31,6 +31,21 @@ open Layout
     SolanaM.require (initialized == 0) Err.invalidAccountData
     SolanaM.fail Err.uninitializedAccount
 
+/-- The mint and decimals a checked instruction must agree with. -/
+structure MintCheck where
+  mint     : AccountView
+  decimals : UInt8
+
+/-- Require that `check.mint` is the mint of the token account `acc`, is
+    initialized, and has `check.decimals`. -/
+@[inline] def requireMintMatches (acc : AccountView) (check : MintCheck) (sized : Bool) :
+    SolanaM Unit := do
+  requireKeyEq (AccountView.keyPtr check.mint) (fieldPtr acc TokenAccount.mint)
+    TokenError.mintMismatch
+  requireMint check.mint sized
+  SolanaM.require ((← loadU8 (fieldPtr check.mint Mint.decimals) 0) == check.decimals)
+    TokenError.mintDecimalsMismatch
+
 /-- The runtime checks ownership only on write, so paths that write nothing check it here. -/
 @[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
   requireKeyEq (AccountView.ownerPtr acc) (← programIdAfter ix) Err.incorrectProgramId

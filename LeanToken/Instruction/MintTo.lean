@@ -1,7 +1,8 @@
 /-
-  MintTo (7)
+  MintTo (7) and MintToChecked (14)
 
-  Accounts: mint, destination, mint authority, multisig signers. Data: `amount : u64`.
+  Accounts: mint, destination, mint authority, multisig signers. Data: `amount : u64`,
+  and for the checked form `decimals : u8`.
 -/
 import LeanToken.Authority
 
@@ -11,7 +12,8 @@ namespace LeanToken.MintTo
 
 open Layout
 
-abbrev discriminator : UInt8 := 7
+abbrev discriminator        : UInt8 := 7
+abbrev checkedDiscriminator : UInt8 := 14
 
 structure Context where
   mint        : AccountView
@@ -23,7 +25,7 @@ structure Context where
   ix          : Ptr
   amount      : UInt64
 
-@[inline] def process (ctx : Context) : SolanaM Unit := do
+@[inline] def process (ctx : Context) (decimals : Option UInt8 := none) : SolanaM Unit := do
   let mint := ctx.mint
   let dst := ctx.destination
   requireUsable dst
@@ -32,6 +34,9 @@ structure Context where
   requireKeyEq (AccountView.keyPtr mint) (fieldPtr dst TokenAccount.mint)
     TokenError.mintMismatch
   requireMint mint false
+  if let some decimals := decimals then
+    SolanaM.require ((← loadU8 (fieldPtr mint Mint.decimals) 0) == decimals)
+      TokenError.mintDecimalsMismatch
   SolanaM.require ((← loadU8 (fieldPtr mint Mint.authorityTag) 0) == 1) TokenError.fixedSupply
   requireKeyEq (fieldPtr mint Mint.authority) (AccountView.keyPtr ctx.authority)
     TokenError.ownerMismatch

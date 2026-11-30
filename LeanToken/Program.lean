@@ -2,6 +2,9 @@ import LeanToken.Instruction.Transfer
 import LeanToken.Instruction.MintTo
 import LeanToken.Instruction.Burn
 import LeanToken.Instruction.CloseAccount
+import LeanToken.Instruction.Approve
+import LeanToken.Instruction.ToggleState
+import LeanToken.Instruction.SetAuthority
 import LeanToken.Instruction.InitializeAccount
 import LeanToken.Instruction.InitializeMint
 
@@ -11,7 +14,8 @@ namespace LeanToken
 
 open Layout
 
-/-- An input buffer holding at least three accounts, after one walk. -/
+/-- An input buffer after one walk. Accounts the input does not have stand in as the
+    first; an instruction checks the count before it reads them. -/
 structure Parsed where
   input  : Ptr
   /-- Second and third accounts, with duplicate markers already resolved. -/
@@ -21,21 +25,6 @@ structure Parsed where
   rest   : Ptr
   /-- Address of the instruction-data length. -/
   ix     : Ptr
-
-namespace Parsed
-
-@[inline] def first (p : Parsed) : AccountView := Input.firstAccount p.input
-
-/-- The entries after the first three, as multisig signers. -/
-@[inline] def signers (p : Parsed) : Authority.Signers :=
-  { input := p.input, cursor := p.rest, skipped := 3 }
-
-/-- The `u64` following the discriminator. -/
-@[inline] def amount (p : Parsed) : SolanaM UInt64 := do
-  SolanaM.require ((← loadU64 p.ix 0) >= 9) TokenError.invalidInstruction
-  loadU64 p.ix 9
-
-end Parsed
 
 /-- The account at `entry`: itself, or the earlier account whose index it carries.
     A duplicate marker always names a non-duplicate entry, so the resolved
@@ -47,13 +36,41 @@ end Parsed
   if marker == 1 then return second
   return third
 
-/-! Each instruction is compiled twice. The general instance asks
-    `Authority.verdict` first, the only call it returns from. The other is given the
-    verdict by the entrypoint, which has seen the authority sign and is inlined
-    there: it contains no call and keeps everything in registers. -/
+namespace Parsed
 
-@[inline] def isMultisigSized (authority : AccountView) : SolanaM Bool :=
-  return (← AccountView.dataLen authority) == Multisig.size
+@[inline] def first (p : Parsed) : AccountView := Input.firstAccount p.input
+
+@[inline] def signers (p : Parsed) (skipped : UInt64) : Authority.Signers :=
+  { input := p.input, rest := p.rest, skipped }
+
+@[inline] def requireAccounts (p : Parsed) (count : UInt64) : SolanaM Unit := do
+  SolanaM.require ((← Input.numAccounts p.input) >= count) Err.notEnoughAccountKeys
+
+/-- Reject instruction data shorter than `length` bytes, discriminator included.
+    Malformed data is reported before too few accounts. -/
+@[inline] def requireData (p : Parsed) (length : UInt64) : SolanaM Unit := do
+  SolanaM.require ((← loadU64 p.ix 0) >= length) TokenError.invalidInstruction
+
+/-- The `u64` following the discriminator. -/
+@[inline] def amount (p : Parsed) : SolanaM UInt64 := loadU64 p.ix 9
+
+/-- The `u8` following the amount. -/
+@[inline] def decimals (p : Parsed) : SolanaM UInt8 := loadU8 p.ix 17
+
+/-- The fourth account, where the checked instructions keep their authority. -/
+@[inline] def fourth (p : Parsed) : SolanaM AccountView := resolve p.rest p.first p.second p.third
+
+/-- Ask whether the authority approved, with the signers after `skipped` accounts. -/
+@[inline] def verdict (p : Parsed) (authority : AccountView) (skipped : UInt64) :
+    SolanaM (Option UInt64) :=
+  return some (← Authority.verdict authority p.ix (p.signers skipped))
+
+end Parsed
+
+/-! Each instruction below takes a verdict on its authority. The entrypoint passes
+    `some 0` once it has seen the authority sign: that instance is inlined there,
+    contains no call and keeps everything in registers. The general instances ask
+    `Authority.verdict` first, the only call they return from. -/
 
 @[inline] def transfer (p : Parsed) (verdict : Option UInt64) : SolanaM Unit := do
   Transfer.process {
@@ -65,23 +82,25 @@ end Parsed
     verdict
   } { selfTransfer := p.second == p.first, sized := false }
 
-@[inline] def mintTo (p : Parsed) (verdict : Option UInt64) : SolanaM Unit := do
+@[inline] def mintTo (p : Parsed) (verdict : Option UInt64) (decimals : Option UInt8) :
+    SolanaM Unit := do
   MintTo.process {
     amount      := ← p.amount
     mint        := p.first
     destination := p.second
     authority   := p.third
     ix          := p.ix
-    verdict }
+    verdict } decimals
 
-@[inline] def burn (p : Parsed) (verdict : Option UInt64) : SolanaM Unit := do
+@[inline] def burn (p : Parsed) (verdict : Option UInt64) (decimals : Option UInt8) :
+    SolanaM Unit := do
   Burn.process {
     amount    := ← p.amount
     source    := p.first
     mint      := p.second
     authority := p.third
     ix        := p.ix
-    verdict }
+    verdict } decimals
 
 @[inline] def closeAccount (p : Parsed) (verdict : Option UInt64) : SolanaM Unit := do
   CloseAccount.process {
@@ -91,140 +110,312 @@ end Parsed
     ix          := p.ix
     verdict }
 
+@[inline] def approve (p : Parsed) (verdict : Option UInt64) : SolanaM Unit := do
+  Approve.process {
+    amount    := ← p.amount
+    source    := p.first
+    delegate  := p.second
+    authority := p.third
+    verdict }
+
+@[inline] def toggleState (p : Parsed) (verdict : Option UInt64) (freeze : Bool) : SolanaM Unit :=
+  ToggleState.process
+    { account := p.first, mint := p.second, authority := p.third, verdict } freeze
+
 @[noinline] def processTransfer (p : Parsed) : SolanaM Unit := do
-  transfer p (some (← Authority.verdict p.third p.ix p.signers))
-
-@[noinline] def processMintTo (p : Parsed) : SolanaM Unit := do
-  mintTo p (some (← Authority.verdict p.third p.ix p.signers))
-
-@[noinline] def processBurn (p : Parsed) : SolanaM Unit := do
-  burn p (some (← Authority.verdict p.third p.ix p.signers))
-
-@[noinline] def processCloseAccount (p : Parsed) : SolanaM Unit := do
-  closeAccount p (some (← Authority.verdict p.third p.ix p.signers))
+  p.requireData 9
+  p.requireAccounts 3
+  transfer p (← p.verdict p.third 3)
 
 @[noinline] def processTransferChecked (p : Parsed) : SolanaM Unit := do
-  SolanaM.require ((← loadU64 p.ix 0) >= 10) TokenError.invalidInstruction
-  SolanaM.require ((← Input.numAccounts p.input) >= 4) Err.notEnoughAccountKeys
-  let authority ← resolve p.rest p.first p.second p.third
-  let signers := { input := p.input, cursor := ← nextEntry p.rest, skipped := 4 }
+  p.requireData 10
+  p.requireAccounts 4
+  let authority ← p.fourth
   Transfer.process {
-    amount      := ← loadU64 p.ix 9
+    amount      := ← p.amount
     source      := p.first
     destination := p.third
     authority
     ix          := p.ix
-    verdict     := some (← Authority.verdict authority p.ix signers)
+    verdict     := ← p.verdict authority 4
   } { selfTransfer := p.third == p.first, sized := false }
-    (some { mint := p.second, decimals := ← loadU8 p.ix 17 })
+    (some { mint := p.second, decimals := ← p.decimals })
 
-@[noinline] def processInitializeMint (mint : AccountView) (ix : Ptr) : SolanaM Unit :=
-  InitializeMint.process mint ix true
+@[noinline] def processMintTo (p : Parsed) : SolanaM Unit := do
+  p.requireData 9
+  p.requireAccounts 3
+  mintTo p (← p.verdict p.third 3) none
 
-@[noinline] def processInitializeAccount (account mint : AccountView) (ix : Ptr) : SolanaM Unit :=
-  InitializeAccount.process account mint ix true
+@[noinline] def processMintToChecked (p : Parsed) : SolanaM Unit := do
+  p.requireData 10
+  p.requireAccounts 3
+  mintTo p (← p.verdict p.third 3) (some (← p.decimals))
+
+@[noinline] def processBurn (p : Parsed) : SolanaM Unit := do
+  p.requireData 9
+  p.requireAccounts 3
+  burn p (← p.verdict p.third 3) none
+
+@[noinline] def processBurnChecked (p : Parsed) : SolanaM Unit := do
+  p.requireData 10
+  p.requireAccounts 3
+  burn p (← p.verdict p.third 3) (some (← p.decimals))
+
+@[noinline] def processCloseAccount (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 3
+  closeAccount p (← p.verdict p.third 3)
+
+@[noinline] def processApprove (p : Parsed) : SolanaM Unit := do
+  p.requireData 9
+  p.requireAccounts 3
+  approve p (← p.verdict p.third 3)
+
+@[noinline] def processApproveChecked (p : Parsed) : SolanaM Unit := do
+  p.requireData 10
+  p.requireAccounts 4
+  let authority ← p.fourth
+  Approve.process {
+    amount    := ← p.amount
+    source    := p.first
+    delegate  := p.third
+    authority
+    verdict   := ← p.verdict authority 4
+  } (some { mint := p.second, decimals := ← p.decimals })
+
+@[noinline] def processRevoke (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 1
+  -- The source is examined before a missing authority is reported.
+  let _ ← Revoke.loadSource p.first
+  p.requireAccounts 2
+  Revoke.process p.first p.second (← p.verdict p.second 2)
+
+@[noinline] def processSetAuthority (p : Parsed) : SolanaM Unit := do
+  SetAuthority.requireData p.ix
+  p.requireAccounts 2
+  SetAuthority.process p.first p.second p.ix (← p.verdict p.second 2)
+
+@[noinline] def processFreeze (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 3
+  toggleState p (← p.verdict p.third 3) true
+
+@[noinline] def processThaw (p : Parsed) : SolanaM Unit := do
+  p.requireAccounts 3
+  toggleState p (← p.verdict p.third 3) false
+
+@[noinline] def processInitializeMint (p : Parsed) : SolanaM Unit := do
+  InitializeMint.process p.first p.ix ((← Input.numAccounts p.input) >= 1)
+
+@[noinline] def processInitializeAccount (p : Parsed) : SolanaM Unit := do
+  InitializeAccount.process p.first p.second p.ix ((← Input.numAccounts p.input) >= 2)
 
 /-- Dispatch to the general instance of each instruction. -/
 @[inline] def dispatch (p : Parsed) : SolanaM Unit := do
-  SolanaM.require ((← loadU64 p.ix 0) >= 1) TokenError.invalidInstruction
+  p.requireData 1
   let discriminator ← loadU8 p.ix 8
   if discriminator == Transfer.discriminator then processTransfer p
   else if discriminator == Transfer.checkedDiscriminator then processTransferChecked p
   else if discriminator == MintTo.discriminator then processMintTo p
   else if discriminator == Burn.discriminator then processBurn p
   else if discriminator == CloseAccount.discriminator then processCloseAccount p
-  else if discriminator == InitializeAccount.discriminator then
-    processInitializeAccount p.first p.second p.ix
-  else if discriminator == InitializeMint.discriminator then processInitializeMint p.first p.ix
+  else if discriminator == InitializeAccount.discriminator then processInitializeAccount p
+  else if discriminator == InitializeMint.discriminator then processInitializeMint p
+  else if discriminator == Approve.discriminator then processApprove p
+  else if discriminator == Approve.checkedDiscriminator then processApproveChecked p
+  else if discriminator == Revoke.discriminator then processRevoke p
+  else if discriminator == SetAuthority.discriminator then processSetAuthority p
+  else if discriminator == MintTo.checkedDiscriminator then processMintToChecked p
+  else if discriminator == Burn.checkedDiscriminator then processBurnChecked p
+  else if discriminator == ToggleState.freezeDiscriminator then processFreeze p
+  else if discriminator == ToggleState.thawDiscriminator then processThaw p
   else SolanaM.fail TokenError.invalidInstruction
 
-/-- Dispatch exactly three distinct accounts, the third of which signed, to the
-    inlined call-free instances. A signer that is not `Multisig`-sized has approved.
-    Falls back to `dispatch` for a `Multisig`-sized authority and everything
-    uncommon. -/
-@[inline] def dispatchDirect (p : Parsed) : SolanaM Unit := do
-  let discriminator ← if (← loadU64 p.ix 0) >= 1 then loadU8 p.ix 8 else pure 0
-  if ← isMultisigSized p.third then dispatch p
-  else if discriminator == MintTo.discriminator then mintTo p (some 0)
-  else if discriminator == Burn.discriminator then burn p (some 0)
-  else if discriminator == CloseAccount.discriminator then closeAccount p (some 0)
-  else dispatch p
+/-- Walk an input with at least three accounts and dispatch. -/
+@[noinline] def processMany (input : Ptr) : SolanaM Unit := do
+  let first := Input.firstAccount input
+  -- The first entry is never a duplicate.
+  let second := first + accountStride (← AccountView.dataLen first)
+  let third ← nextEntry second
+  let rest ← nextEntry third
+  let ix ← skipEntries rest ((← Input.numAccounts input) - 3)
+  let second ← resolve second first second second
+  dispatch { input, second, third := ← resolve third first second third, rest, ix }
 
-/-- Exactly three accounts, none a duplicate, the third a signer: every position
-    follows from the data lengths, with no loop. -/
-@[inline] def parseDistinct (input : Ptr) : SolanaM (Option Parsed) := do
+/-- Walk an input with fewer than three accounts and dispatch. -/
+@[noinline] def processFew (input : Ptr) : SolanaM Unit := do
+  let first := Input.firstAccount input
+  let numAccounts ← Input.numAccounts input
+  let ix ← skipEntries first numAccounts
+  let second ←
+    if numAccounts == 2 then
+      resolve (first + accountStride (← AccountView.dataLen first)) first first first
+    else pure first
+  dispatch { input, second, third := first, rest := first, ix }
+
+/-- Walk any input and dispatch. -/
+@[inline] def processGeneral (input : Ptr) : SolanaM Unit := do
+  if (← Input.numAccounts input) < 3 then processFew input else processMany input
+
+/-- The discriminator at `ix`, or one no instruction has when the data is empty. -/
+@[inline] def discriminatorAt (ix : Ptr) : SolanaM UInt8 := do
+  if (← loadU64 ix 0) >= 1 then loadU8 ix 8 else pure 255
+
+/-- Exactly three accounts, none a duplicate, the third not `Multisig`-sized: the
+    accounts, and whether the third signed. Every position follows from the data
+    lengths, with no loop. -/
+@[inline] def parseThree (input : Ptr) : SolanaM (Option (Parsed × Bool)) := do
   let first := Input.firstAccount input
   let second := first + accountStride (← AccountView.dataLen first)
   if (← loadU8 second ABI.accDupOffset) != ABI.nonDupMarker then return none
   let third := second + accountStride (← AccountView.dataLen second)
-  if (← loadU16 third ABI.accDupOffset) != signedNonDupHeader then return none
-  let ix := third + accountStride (← AccountView.dataLen third)
-  return some { input, second, third, rest := ix, ix }
+  -- A duplicate entry is only eight bytes long: nothing past its marker may be
+  -- read before the header shows that this is a full account.
+  let header ← loadU16 third ABI.accDupOffset
+  if header == signedNonDupHeader then return (← finish second third).map (·, true)
+  if header == unsignedNonDupHeader then return (← finish second third).map (·, false)
+  return none
+where
+  @[inline] finish (second third : AccountView) : SolanaM (Option Parsed) := do
+    let thirdLen ← AccountView.dataLen third
+    if thirdLen == Multisig.size then return none
+    let ix := third + accountStride thirdLen
+    return some { input, second, third, rest := ix, ix }
 
-/-- Fewer than three accounts: enough only for the initialize instructions. Every
-    other instruction fails, but reports malformed data first. -/
-@[inline] def processFewAccounts (input : Ptr) (numAccounts : UInt64) : SolanaM Unit := do
+/-- `BurnChecked` for an authority that has approved. Outlined: inlined next to
+    `Burn`, the two instances share loads and spill them. -/
+@[noinline] def processBurnCheckedSigned (p : Parsed) : SolanaM Unit := do
+  burn p (some 0) (some (← p.decimals))
+
+/-- Three accounts whose third signed, and so approved: the inlined instances, by
+    discriminator. `none` if the instruction is not one of them or its data is too
+    short. -/
+@[inline] def dispatchThree (p : Parsed) : SolanaM (Option Unit) := do
+  let ixLen ← loadU64 p.ix 0
+  let discriminator ← discriminatorAt p.ix
+  let approved : Option UInt64 := some 0
+  if discriminator == CloseAccount.discriminator then closeAccount p approved
+  else if discriminator == ToggleState.freezeDiscriminator then toggleState p approved true
+  else if discriminator == ToggleState.thawDiscriminator then toggleState p approved false
+  else if ixLen < 9 then return none
+  else if discriminator == MintTo.discriminator then mintTo p approved none
+  else if discriminator == Burn.discriminator then burn p approved none
+  else if discriminator == Approve.discriminator then approve p approved
+  else if ixLen < 10 then return none
+  else if discriminator == MintTo.checkedDiscriminator then
+    mintTo p approved (some (← p.decimals))
+  else if discriminator == Burn.checkedDiscriminator then processBurnCheckedSigned p
+  else return none
+  return some ()
+
+/-- Exactly four accounts, none a duplicate, the fourth a signer that is not
+    `Multisig`-sized: the fourth account, and the rest as `Parsed`. -/
+@[inline] def parseFour (input : Ptr) : SolanaM (Option (Parsed × AccountView)) := do
   let first := Input.firstAccount input
-  let ix ← skipEntries first numAccounts
-  let ixLen ← loadU64 ix 0
-  SolanaM.require (ixLen >= 1) TokenError.invalidInstruction
-  let discriminator ← loadU8 ix 8
-  if discriminator == InitializeMint.discriminator then
-    InitializeMint.process first ix (numAccounts >= 1)
-  else if discriminator == InitializeAccount.discriminator then
-    let second ← if numAccounts == 2 then nextEntry first else pure first
-    let mint ← resolve second first first first
-    InitializeAccount.process first mint ix (numAccounts == 2)
-  else
-    if discriminator == Transfer.discriminator || discriminator == MintTo.discriminator
-        || discriminator == Burn.discriminator then
-      SolanaM.require (ixLen >= 9) TokenError.invalidInstruction
-    else if discriminator == Transfer.checkedDiscriminator then
-      SolanaM.require (ixLen >= 10) TokenError.invalidInstruction
-    else
-      SolanaM.require (discriminator == CloseAccount.discriminator) TokenError.invalidInstruction
-    SolanaM.fail Err.notEnoughAccountKeys
+  let second := first + accountStride (← AccountView.dataLen first)
+  if (← loadU8 second ABI.accDupOffset) != ABI.nonDupMarker then return none
+  let third := second + accountStride (← AccountView.dataLen second)
+  if (← loadU8 third ABI.accDupOffset) != ABI.nonDupMarker then return none
+  let fourth := third + accountStride (← AccountView.dataLen third)
+  if (← loadU16 fourth ABI.accDupOffset) != signedNonDupHeader then return none
+  let fourthLen ← AccountView.dataLen fourth
+  if fourthLen == Multisig.size then return none
+  let ix := fourth + accountStride fourthLen
+  return some ({ input, second, third, rest := fourth, ix }, fourth)
 
-@[noinline] def processGeneral (input : Ptr) : SolanaM Unit := do
-  let numAccounts ← Input.numAccounts input
-  if numAccounts < 3 then
-    processFewAccounts input numAccounts
-  else
-    let first := Input.firstAccount input
-    -- The first entry is never a duplicate.
-    let second := first + accountStride (← AccountView.dataLen first)
-    let third ← nextEntry second
-    let rest ← nextEntry third
-    let ix ← skipEntries rest (numAccounts - 3)
-    let second ← resolve second first second second
-    dispatch { input, second, third := ← resolve third first second third, rest, ix }
+/-- Exactly two accounts, the second not a duplicate: the address of the second
+    and of the instruction-data length. -/
+@[inline] def parseTwo (input : Ptr) : SolanaM (Option (AccountView × Ptr)) := do
+  let first := Input.firstAccount input
+  let second := first + accountStride (← AccountView.dataLen first)
+  if (← loadU8 second ABI.accDupOffset) != ABI.nonDupMarker then return none
+  return some (second, second + accountStride (← AccountView.dataLen second))
 
-/-- The common shapes are recognized by the number of accounts and handled inline.
-    Anything else goes to `processGeneral`, which accepts every input. The inline
-    part makes no call it returns from, which is what keeps it free of spills. -/
+/-- Two accounts: `InitializeAccount3`, or an instruction whose authority is the
+    second account and has approved. -/
+@[inline] def dispatchTwo (first second : AccountView) (ix : Ptr) : SolanaM (Option Unit) := do
+  let discriminator ← discriminatorAt ix
+  if discriminator == InitializeAccount.discriminator then
+    InitializeAccount.process first second ix true
+    return some ()
+  if (← loadU16 second ABI.accDupOffset) != signedNonDupHeader then return none
+  if (← AccountView.dataLen second) == Multisig.size then return none
+  if discriminator == Revoke.discriminator then Revoke.process first second (some 0)
+  else if discriminator == SetAuthority.discriminator then
+    SetAuthority.process first second ix (some 0)
+  else return none
+  return some ()
+
+/-! Uncommon shapes that are still worth a loop-free path. Each is outlined and
+    ends in a tail call, falling back to `processGeneral` itself: the entrypoint
+    must stay small and must not make a call it returns from, or the register
+    allocation of the common instances degrades. -/
+
+/-- `Burn` and `CloseAccount` among three distinct accounts whose third did not
+    sign. That is still enough for a token account owned by the system program or
+    the incinerator. -/
+@[noinline] def processThreeUnsigned (p : Parsed) : SolanaM Unit := do
+  let discriminator ← discriminatorAt p.ix
+  if discriminator == CloseAccount.discriminator then closeAccount p none
+  else if discriminator == Burn.discriminator && (← loadU64 p.ix 0) >= 9 then burn p none none
+  else processGeneral p.input
+
+/-- A transfer to the source itself. -/
+@[noinline] def processSelfTransfer (input : Ptr) : SolanaM Unit := do
+  if let some ctx ← Transfer.parseSelfFrame input then
+    return ← Transfer.process ctx Transfer.selfFrameKnown
+  processGeneral input
+
+@[noinline] def processCheckedSelfTransfer (input : Ptr) : SolanaM Unit := do
+  if let some (ctx, check) ← Transfer.parseCheckedSelfFrame input then
+    return ← Transfer.process ctx Transfer.selfFrameKnown (some check)
+  processGeneral input
+
+/-- `ApproveChecked` among four distinct accounts whose fourth signed. -/
+@[noinline] def processFourDistinct (input : Ptr) : SolanaM Unit := do
+  if let some (p, authority) ← parseFour input then
+    if (← discriminatorAt p.ix) == Approve.checkedDiscriminator && (← loadU64 p.ix 0) >= 10 then
+      return ← Approve.process {
+        amount    := ← p.amount
+        source    := p.first
+        delegate  := p.third
+        authority
+        verdict   := some 0
+      } (some { mint := p.second, decimals := ← p.decimals })
+  processGeneral input
+
+/-- The common shapes are recognized by the number of accounts and handled inline;
+    everything else is passed on by a tail call. -/
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let numAccounts ← Input.numAccounts input
-  let first := Input.firstAccount input
   if numAccounts == 3 then
     if let some ctx ← Transfer.parseFrame input then
       return ← Transfer.process ctx Transfer.frameKnown
-    if let some parsed ← parseDistinct input then
-      return ← dispatchDirect parsed
+    if let some (parsed, signed) ← parseThree input then
+      if !signed then
+        return ← processThreeUnsigned parsed
+      if let some () ← dispatchThree parsed then return
+      processGeneral input
+    else if (← loadU8 input TransferFrame.destination) == 0 then
+      processSelfTransfer input
+    else
+      processGeneral input
   else if numAccounts == 4 then
     if let some (ctx, check) ← Transfer.parseCheckedFrame input then
       return ← Transfer.process ctx Transfer.frameKnown (some check)
+    if (← loadU8 input TransferCheckedFrame.destination) == 0 then
+      processCheckedSelfTransfer input
+    else
+      processFourDistinct input
   else if numAccounts == 2 then
-    let second := first + accountStride (← AccountView.dataLen first)
-    if (← loadU8 second ABI.accDupOffset) == ABI.nonDupMarker then
-      let ix := second + accountStride (← AccountView.dataLen second)
-      if (← loadU64 ix 0) >= 1 then
-        if (← loadU8 ix 8) == InitializeAccount.discriminator then
-          return ← InitializeAccount.process first second ix true
+    if let some (second, ix) ← parseTwo input then
+      if let some () ← dispatchTwo (Input.firstAccount input) second ix then return
+    processGeneral input
   else if numAccounts == 1 then
+    let first := Input.firstAccount input
     let ix := first + accountStride (← AccountView.dataLen first)
-    if (← loadU64 ix 0) >= 1 then
-      if (← loadU8 ix 8) == InitializeMint.discriminator then
-        return ← InitializeMint.process first ix true
-  processGeneral input
+    if (← discriminatorAt ix) == InitializeMint.discriminator then
+      return ← InitializeMint.process first ix true
+    processGeneral input
+  else
+    processGeneral input
 
 end LeanToken

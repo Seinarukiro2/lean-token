@@ -1,7 +1,8 @@
 /-
-  Burn (8)
+  Burn (8) and BurnChecked (15)
 
-  Accounts: source, mint, authority, multisig signers. Data: `amount : u64`.
+  Accounts: source, mint, authority, multisig signers. Data: `amount : u64`, and for the
+  checked form `decimals : u8`.
 -/
 import LeanToken.Authority
 
@@ -11,7 +12,8 @@ namespace LeanToken.Burn
 
 open Layout
 
-abbrev discriminator : UInt8 := 8
+abbrev discriminator        : UInt8 := 8
+abbrev checkedDiscriminator : UInt8 := 15
 
 structure Context where
   source    : AccountView
@@ -23,7 +25,7 @@ structure Context where
   ix        : Ptr
   amount    : UInt64
 
-@[inline] def process (ctx : Context) : SolanaM Unit := do
+@[inline] def process (ctx : Context) (decimals : Option UInt8 := none) : SolanaM Unit := do
   let src := ctx.source
   let mint := ctx.mint
   let srcState ← loadState src false
@@ -36,6 +38,9 @@ structure Context where
   SolanaM.require (srcAmount >= ctx.amount) TokenError.insufficientFunds
   requireKeyEq (AccountView.keyPtr mint) (fieldPtr src TokenAccount.mint)
     TokenError.mintMismatch
+  if let some decimals := decimals then
+    SolanaM.require ((← loadU8 (fieldPtr mint Mint.decimals) 0) == decimals)
+      TokenError.mintDecimalsMismatch
   if !(← ownerIsSystemOrIncinerator src) then
     Authority.requireSpend src ctx.authority ctx.verdict ctx.amount (consume := true)
   if ctx.amount == 0 then
