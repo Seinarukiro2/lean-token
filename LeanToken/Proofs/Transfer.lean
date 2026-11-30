@@ -31,13 +31,13 @@ def KeyEq (s : SvmState) (a b : Ptr) : Prop :=
 instance (s : SvmState) (a b : Ptr) : Decidable (KeyEq s a b) := by
   unfold KeyEq; infer_instance
 
-/-- The input has the shape `parseFrame` recognizes. -/
+/-- The accounts and data have the shape `parseFrame` recognizes. In particular the
+    authority is not a duplicate and signed. -/
 def FrameOk (input : Ptr) (s : SvmState) : Prop :=
-  s.readU64 (input + TransferFrame.numAccounts) = 3 ∧
   s.readU64 (source input + ABI.accDataLenOffset) = TokenAccount.size ∧
   s.readU8 (destination input + ABI.accDupOffset) = ABI.nonDupMarker ∧
   s.readU64 (destination input + ABI.accDataLenOffset) = TokenAccount.size ∧
-  s.readU8 (authority input + ABI.accDupOffset) = ABI.nonDupMarker ∧
+  s.readU16 (authority input + ABI.accDupOffset) = signedNonDupHeader ∧
   s.readU64 (authority input + ABI.accDataLenOffset) ≠ Multisig.size ∧
   ¬ s.readU64 (ix input s + 0) < 9 ∧
   s.readU8 (ix input s + 8) = discriminator
@@ -47,12 +47,13 @@ instance (input : Ptr) (s : SvmState) : Decidable (FrameOk input s) := by
 
 def frameContext (input : Ptr) (s : SvmState) : Context :=
   { source := source input, destination := destination input, authority := authority input,
-    signers := { input, cursor := ix input s, skipped := 3 },
-    ix := ix input s, amount := amount input s }
+    ix := ix input s, amount := amount input s, verdict := some 0 }
 
-/-- A non-zero, covered transfer between two initialized accounts of one mint,
-    signed by the source's owner, with no delegate and no wrapped SOL. -/
+/-- Three accounts carrying a non-zero, covered transfer between two initialized
+    accounts of one mint, signed by the source's owner, with no delegate and no
+    wrapped SOL. -/
 structure Plain (input : Ptr) (s : SvmState) : Prop where
+  threeAccounts  : s.readU64 input = 3
   frame          : FrameOk input s
   nonZero        : amount input s ≠ 0
   srcInitialized :
@@ -68,7 +69,6 @@ structure Plain (input : Ptr) (s : SvmState) : Prop where
       (fieldPtr (destination input) TokenAccount.mint)
   ownerIsAuthority :
     KeyEq s (fieldPtr (source input) TokenAccount.owner) (AccountView.keyPtr (authority input))
-  signed         : s.readU8 (authority input + ABI.accIsSignerOffset) ≠ 0
 
 /-- The state with `amount` moved from the source balance to the destination balance. -/
 def applied (input : Ptr) (s : SvmState) : SvmState :=
@@ -102,21 +102,22 @@ theorem parseFrame_eq (input : Ptr) (s : SvmState) :
   unfold parseFrame FrameOk frameContext Spec.amount Spec.ix Spec.source Spec.destination
     Spec.authority
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, loadU8, rawLoadU64,
-    rawLoadU8, AccountView.dataLen, ite_run, bne_iff_ne, ne_eq, beq_iff_eq]
+    rawLoadU8, loadU16, rawLoadU16, AccountView.dataLen, ite_run, bne_iff_ne, ne_eq, beq_iff_eq]
   repeat' split
   all_goals simp_all
 
 /-- A plain transfer succeeds and changes exactly the two balances. -/
 theorem entrypoint_plain (input : Ptr) (s : SvmState) (h : Plain input s) :
     entrypoint input s = .ok () (applied input s) := by
-  obtain ⟨hf, hnz, hsrc, hdst, hdel, hnat, hcov, hovf, hmint, hown, hsig⟩ := h
+  obtain ⟨hn, hf, hnz, hsrc, hdst, hdel, hnat, hcov, hovf, hmint, hown⟩ := h
   unfold KeyEq at hmint hown
   unfold entrypoint
-  simp only [Bind.bind, SolanaM.bind, parseFrame_eq, hf, ite_true]
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, hn, beq_self_eq_true, ite_true,
+    parseFrame_eq, hf]
   unfold process Authority.requireSpend move loadState rejectStates requireValidState
     Authority.requireApproval requireKeyEq checkedAdd64 frameKnown frameContext
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, loadU64, loadU8,
-    storeU64, rawLoadU64, rawLoadU8, rawStoreU64, AccountView.isSigner, ite_run,
+    storeU64, rawLoadU64, rawLoadU8, rawStoreU64, ite_run,
     bne_iff_ne, ne_eq, beq_iff_eq, applied, balance, balancePtr] at *
   simp_all
 

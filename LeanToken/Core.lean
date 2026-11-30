@@ -6,10 +6,14 @@ namespace LeanToken
 
 /- `TokenError` codes, numbered as in `spl-token`. -/
 namespace TokenError
+  /-- `Custom(0)`, which the runtime encodes as `1 << 32` because `0` means success. -/
+  abbrev notRentExempt        : UInt64 := 0x100000000
   abbrev insufficientFunds    : UInt64 := 1
+  abbrev invalidMint          : UInt64 := 2
   abbrev mintMismatch         : UInt64 := 3
   abbrev ownerMismatch        : UInt64 := 4
   abbrev fixedSupply          : UInt64 := 5
+  abbrev alreadyInUse         : UInt64 := 6
   abbrev nativeNotSupported   : UInt64 := 10
   abbrev nonNativeHasBalance  : UInt64 := 11
   abbrev invalidInstruction   : UInt64 := 12
@@ -32,6 +36,12 @@ end TokenError
   SolanaM.require ((← loadU64 a 8)  == (← loadU64 b 8))  error
   SolanaM.require ((← loadU64 a 16) == (← loadU64 b 16)) error
   SolanaM.require ((← loadU64 a 24) == (← loadU64 b 24)) error
+
+@[inline] def copyKey (dst src : Ptr) : SolanaM Unit := do
+  storeU64 dst 0  (← loadU64 src 0)
+  storeU64 dst 8  (← loadU64 src 8)
+  storeU64 dst 16 (← loadU64 src 16)
+  storeU64 dst 24 (← loadU64 src 24)
 
 /-- Address of the executing program's id, given the address of the
     instruction-data length that precedes the data and the id. -/

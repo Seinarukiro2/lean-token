@@ -35,6 +35,18 @@ open Layout
 @[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
   requireKeyEq (AccountView.ownerPtr acc) (← programIdAfter ix) Err.incorrectProgramId
 
+/-- Lamports an account of `dataLen` bytes needs to be rent exempt. The sysvar
+    carries the exemption threshold as an `f64`; only its two values in use, 2.0 and
+    1.0, are supported. -/
+@[inline] def rentExemptMinimum (dataLen : UInt64) : SolanaM UInt64 := do
+  let rent ← stackAlloc Rent.size
+  let _ ← getRent rent
+  let base := (Rent.storageOverhead + dataLen) * (← loadU64 rent Rent.lamportsPerByte)
+  let threshold ← loadU64 rent Rent.threshold
+  if threshold == Rent.thresholdTwo then return base * 2
+  SolanaM.require (threshold == Rent.thresholdOne) Err.unsupportedSysvar
+  return base
+
 @[inline] def isIncinerator (key : Ptr) : SolanaM Bool :=
   keyIs key IncineratorId.limb0 IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3
 

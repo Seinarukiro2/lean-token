@@ -17,11 +17,13 @@ structure Context where
   source    : AccountView
   mint      : AccountView
   authority : AccountView
-  signers   : Authority.Signers
+  /-- The outcome of `Authority.verdict` if already known; `none` if the authority
+      is not `Multisig`-sized and its signature is still to be checked. -/
+  verdict   : Option UInt64
   ix        : Ptr
   amount    : UInt64
 
-@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+@[inline] def process (ctx : Context) : SolanaM Unit := do
   let src := ctx.source
   let mint := ctx.mint
   let srcState ← loadState src false
@@ -35,8 +37,7 @@ structure Context where
   requireKeyEq (AccountView.keyPtr mint) (fieldPtr src TokenAccount.mint)
     TokenError.mintMismatch
   if !(← ownerIsSystemOrIncinerator src) then
-    Authority.requireSpend src ctx.authority ctx.ix ctx.signers ctx.amount
-      (consume := true) direct
+    Authority.requireSpend src ctx.authority ctx.verdict ctx.amount (consume := true)
   if ctx.amount == 0 then
     requireOwnedByProgram src ctx.ix
     requireOwnedByProgram mint ctx.ix

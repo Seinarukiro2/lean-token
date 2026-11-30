@@ -1,5 +1,7 @@
 mod burn;
 mod close_account;
+mod initialize_account;
+mod initialize_mint;
 mod mint_to;
 mod transfer;
 mod transfer_checked;
@@ -14,6 +16,8 @@ use {
 
 pub const TOKEN_2022_ID: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 pub const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
+pub const RENT_SYSVAR_ID: Address = address!("SysvarRent111111111111111111111111111111111");
+const SYSVAR_OWNER_ID: Address = address!("Sysvar1111111111111111111111111111111111111");
 pub const INCINERATOR_ID: Address = address!("1nc1nerator11111111111111111111111111111111");
 
 #[derive(Clone, Copy)]
@@ -48,6 +52,19 @@ pub struct Scenario {
 impl Scenario {
     pub fn stricter(mut self) -> Self {
         self.expect = Expect::Stricter;
+        self
+    }
+
+    /// Replaces the rent sysvar with the older encoding: half the rate per byte and
+    /// an exemption threshold of 2.0, for the same minimum balances.
+    pub fn with_threshold_two(mut self) -> Self {
+        let mut data = 2_540u64.to_le_bytes().to_vec();
+        data.extend_from_slice(&2.0f64.to_le_bytes());
+        data.push(50);
+        self.accounts.push((
+            RENT_SYSVAR_ID,
+            AccountSpec { lamports: 1_009_200, data, owner: Owner::Other(SYSVAR_OWNER_ID) },
+        ));
         self
     }
 
@@ -205,5 +222,7 @@ pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
         ("MintTo", mint_to::all()),
         ("Burn", burn::all()),
         ("CloseAccount", close_account::all()),
+        ("InitializeMint2", initialize_mint::all()),
+        ("InitializeAccount3", initialize_account::all()),
     ]
 }

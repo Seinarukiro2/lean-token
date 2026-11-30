@@ -1,6 +1,11 @@
 use solana_address::Address;
 
-pub const RENT_EXEMPT_LAMPORTS: u64 = 2_039_280;
+/// Rent-exempt minimum under LiteSVM's default rent: 5,080 lamports per byte.
+pub const fn rent_exempt(data_len: usize) -> u64 {
+    (128 + data_len as u64) * 5_080
+}
+
+pub const RENT_EXEMPT_LAMPORTS: u64 = rent_exempt(TokenAccount::LEN);
 
 #[derive(Clone, Copy)]
 pub struct TokenAccount {

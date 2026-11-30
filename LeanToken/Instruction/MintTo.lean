@@ -17,11 +17,13 @@ structure Context where
   mint        : AccountView
   destination : AccountView
   authority   : AccountView
-  signers     : Authority.Signers
+  /-- The outcome of `Authority.verdict` if already known; `none` if the authority
+      is not `Multisig`-sized and its signature is still to be checked. -/
+  verdict     : Option UInt64
   ix          : Ptr
   amount      : UInt64
 
-@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+@[inline] def process (ctx : Context) : SolanaM Unit := do
   let mint := ctx.mint
   let dst := ctx.destination
   requireUsable dst
@@ -33,7 +35,7 @@ structure Context where
   SolanaM.require ((← loadU8 (fieldPtr mint Mint.authorityTag) 0) == 1) TokenError.fixedSupply
   requireKeyEq (fieldPtr mint Mint.authority) (AccountView.keyPtr ctx.authority)
     TokenError.ownerMismatch
-  Authority.requireApproval ctx.authority ctx.ix ctx.signers direct
+  Authority.requireApproval ctx.authority ctx.verdict
   if ctx.amount == 0 then
     requireOwnedByProgram mint ctx.ix
     requireOwnedByProgram dst ctx.ix

@@ -17,7 +17,9 @@ structure Context where
   source      : AccountView
   destination : AccountView
   authority   : AccountView
-  signers     : Authority.Signers
+  /-- The outcome of `Authority.verdict` if already known; `none` if the authority
+      is not `Multisig`-sized and its signature is still to be checked. -/
+  verdict     : Option UInt64
   ix          : Ptr
 
 /-- Hand the account back to the system program: no owner, no lamports, no data. -/
@@ -30,7 +32,7 @@ structure Context where
   AccountView.setLamports acc 0
   storeU64 acc ABI.accDataLenOffset 0
 
-@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+@[inline] def process (ctx : Context) : SolanaM Unit := do
   let src := ctx.source
   let dst := ctx.destination
   SolanaM.require (src != dst) Err.invalidAccountData
@@ -47,7 +49,7 @@ structure Context where
       then fieldPtr src TokenAccount.closeAuth
       else fieldPtr src TokenAccount.owner
     requireKeyEq closer (AccountView.keyPtr ctx.authority) TokenError.ownerMismatch
-    Authority.requireApproval ctx.authority ctx.ix ctx.signers direct
+    Authority.requireApproval ctx.authority ctx.verdict
   let lamports ← checkedAdd64 (← AccountView.lamports dst) (← AccountView.lamports src)
   AccountView.setLamports dst lamports
   close src

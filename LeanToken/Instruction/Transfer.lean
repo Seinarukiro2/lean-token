@@ -24,7 +24,9 @@ structure Context where
   source      : AccountView
   destination : AccountView
   authority   : AccountView
-  signers     : Authority.Signers
+  /-- The outcome of `Authority.verdict` if already known; `none` if the authority
+      is not `Multisig`-sized and its signature is still to be checked. -/
+  verdict     : Option UInt64
   /-- Address of the instruction-data length; data and program id follow. -/
   ix          : Ptr
   amount      : UInt64
@@ -39,22 +41,20 @@ structure Known where
   selfTransfer : Bool
   /-- Source, destination and mint hold exactly the bytes of their record. -/
   sized        : Bool
-  /-- The authority is not `Multisig`-sized. -/
-  direct       : Bool
 
-abbrev frameKnown : Known := { selfTransfer := false, sized := true, direct := true }
+abbrev frameKnown : Known := { selfTransfer := false, sized := true }
 
-/-- Three accounts, the first two distinct 165-byte token accounts, a non-duplicate
-    authority that is not `Multisig`-sized, and `Transfer` data. -/
+/-- Given exactly three accounts: the first two are distinct 165-byte token accounts,
+    the authority is not a duplicate, signed and is not `Multisig`-sized, and the
+    data is a `Transfer`. An authority like that has approved, whoever it is. -/
 @[inline] def parseFrame (input : Ptr) : SolanaM (Option Context) := do
   let source      := input + TransferFrame.source
   let destination := input + TransferFrame.destination
   let authority   := input + TransferFrame.authority
-  if (← loadU64 input TransferFrame.numAccounts) != 3 then return none
   if (← AccountView.dataLen source) != TokenAccount.size then return none
   if (← loadU8 destination ABI.accDupOffset) != ABI.nonDupMarker then return none
   if (← AccountView.dataLen destination) != TokenAccount.size then return none
-  if (← loadU8 authority ABI.accDupOffset) != ABI.nonDupMarker then return none
+  if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return none
   let authorityLen ← AccountView.dataLen authority
   if authorityLen == Multisig.size then return none
   let ix := input + TransferFrame.ixLenBase + ((authorityLen + 7) &&& ABI.align8Mask)
@@ -63,23 +63,22 @@ abbrev frameKnown : Known := { selfTransfer := false, sized := true, direct := t
   if (← loadU8 ix 8) != discriminator then return none
   let amount ← loadU64 ix 9
   return some {
-    source, destination, authority, ix, amount
-    signers := { input, cursor := ix, skipped := 3 } }
+    source, destination, authority, ix, amount, verdict := some 0 }
 
-/-- Four accounts, laid out as source, mint, destination and a non-duplicate
-    authority that is not `Multisig`-sized, and `TransferChecked` data. -/
+/-- Given exactly four accounts: they are laid out as source, mint, destination and
+    a non-duplicate authority that signed and is not `Multisig`-sized, and the data
+    is a `TransferChecked`. -/
 @[inline] def parseCheckedFrame (input : Ptr) : SolanaM (Option (Context × MintCheck)) := do
   let source      := input + TransferCheckedFrame.source
   let mint        := input + TransferCheckedFrame.mint
   let destination := input + TransferCheckedFrame.destination
   let authority   := input + TransferCheckedFrame.authority
-  if (← loadU64 input TransferFrame.numAccounts) != 4 then return none
   if (← AccountView.dataLen source) != TokenAccount.size then return none
   if (← loadU8 mint ABI.accDupOffset) != ABI.nonDupMarker then return none
   if (← AccountView.dataLen mint) != Mint.size then return none
   if (← loadU8 destination ABI.accDupOffset) != ABI.nonDupMarker then return none
   if (← AccountView.dataLen destination) != TokenAccount.size then return none
-  if (← loadU8 authority ABI.accDupOffset) != ABI.nonDupMarker then return none
+  if (← loadU16 authority ABI.accDupOffset) != signedNonDupHeader then return none
   let authorityLen ← AccountView.dataLen authority
   if authorityLen == Multisig.size then return none
   let ix := input + TransferCheckedFrame.ixLenBase + ((authorityLen + 7) &&& ABI.align8Mask)
@@ -89,8 +88,7 @@ abbrev frameKnown : Known := { selfTransfer := false, sized := true, direct := t
   let amount ← loadU64 ix 9
   let decimals ← loadU8 ix 17
   return some ({
-    source, destination, authority, ix, amount
-    signers := { input, cursor := ix, skipped := 4 } }, { mint, decimals })
+    source, destination, authority, ix, amount, verdict := some 0 }, { mint, decimals })
 
 /-- Fail with the reason two states, not both `initialized`, rule out a transfer. -/
 @[inline] def rejectStates (srcState dstState : UInt8) : SolanaM Unit := do
@@ -139,8 +137,8 @@ abbrev frameKnown : Known := { selfTransfer := false, sized := true, direct := t
       TokenError.mintMismatch
   if let some check := check then requireMintMatches src check known.sized
   -- A self-transfer checks a delegate's allowance without consuming it.
-  Authority.requireSpend src ctx.authority ctx.ix ctx.signers ctx.amount
-    (consume := !known.selfTransfer) known.direct
+  Authority.requireSpend src ctx.authority ctx.verdict ctx.amount
+    (consume := !known.selfTransfer)
   if known.selfTransfer || ctx.amount == 0 then
     requireOwnedByProgram src ctx.ix
     requireOwnedByProgram dst ctx.ix

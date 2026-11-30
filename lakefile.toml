@@ -6,8 +6,8 @@ defaultTargets = ["LeanToken"]
 # Pinned to an exact commit: both the emitted bytecode and every proof depend on it.
 [[require]]
 name = "lean-svm"
-git = "https://github.com/aeyakovenko/lean-svm"
-rev = "1f8b0572a391a258e5c419b3c0f0830b5006d39e"
+git = "https://github.com/Seinarukiro2/lean-svm"
+rev = "8aecba5d897f3406d6b3ef4ca0f1b76a3ca44ae4"
 
 [[lean_lib]]
 name = "LeanToken"

@@ -5,49 +5,62 @@ An SPL Token program written in Lean 4, compiled to Solana sBPF v3 by
 Lean and checked against [`p-token`](https://github.com/solana-program/token) in
 LiteSVM.
 
-> **Status: early.** Five instructions are implemented: `Transfer`,
-> `TransferChecked`, `MintTo`, `Burn` and `CloseAccount`. Every other instruction
-> is rejected. Not audited. Do not deploy.
+> **Status: early.** Seven instructions are implemented: `Transfer`,
+> `TransferChecked`, `MintTo`, `Burn`, `CloseAccount`, `InitializeMint2` and
+> `InitializeAccount3`. Every other instruction is rejected. Not audited. Do not
+> deploy.
 
 ## Results
 
-The five instructions are run through 130 scenarios in LiteSVM against the
+The seven instructions are run through 171 scenarios in LiteSVM against the
 `p-token` binary. Both programs start from byte-identical accounts and must end
-with the same error, or with the same lamports and data in every account. All 130
+with the same error, or with the same lamports and data in every account. All 171
 agree, with the intended difference described below.
 
-The usual shape of each instruction, with distinct accounts and a single signer:
+The usual shape of each instruction, with distinct accounts and one signer:
 
 | Instruction | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` | **69 CU** | 76 CU |
-| `Transfer` by a delegate | **75 CU** | 83 CU |
-| `Transfer` of wrapped SOL | **77 CU** | 83 CU |
-| `TransferChecked` | **96 CU** | 105 CU |
-| `TransferChecked` by a delegate | **102 CU** | 113 CU |
-| `MintTo` | **100 CU** | 119 CU |
-| `Burn` | **119 CU** | 123 CU |
-| `Burn` by a delegate | **123 CU** | 128 CU |
-| `CloseAccount` | **101 CU** | 118 CU |
+| `Transfer` | **67 CU** | 76 CU |
+| `Transfer` by a delegate | **73 CU** | 83 CU |
+| `Transfer` of wrapped SOL | **75 CU** | 83 CU |
+| `TransferChecked` | **89 CU** | 105 CU |
+| `TransferChecked` by a delegate | **95 CU** | 113 CU |
+| `MintTo` | **89 CU** | 119 CU |
+| `Burn` | **108 CU** | 123 CU |
+| `Burn` by a delegate | **112 CU** | 128 CU |
+| `CloseAccount` | **92 CU** | 118 CU |
+| `InitializeMint2` | **181 CU** | 201 CU |
+| `InitializeAccount3` | **221 CU** | 235 CU |
 
-Unusual shapes go through a general account walk that is not tuned yet:
+Unusual shapes go through a general account walk and are slower than `p-token`:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` to the same account | 155 CU | **124 CU** |
-| `Transfer` with an extra account | 168 CU | **139 CU** |
-| `Transfer`, authority is also the source | 177 CU | **134 CU** |
-| `TransferChecked` to the same account | 212 CU | **158 CU** |
-| `Transfer`, multisig 2 of 3 | 438 CU | **313 CU** |
-| `MintTo`, multisig 2 of 3 | 417 CU | **282 CU** |
+| `Transfer` to the same account | 164 CU | **124 CU** |
+| `Transfer` with an extra account | 173 CU | **139 CU** |
+| `Transfer`, authority is also the source | 185 CU | **134 CU** |
+| `TransferChecked` with an extra account | 228 CU | **158 CU** |
+| `Burn` from a system-owned account, unsigned | 160 CU | **107 CU** |
+| `InitializeMint2` with an extra account | 230 CU | **209 CU** |
+| `Transfer`, multisig 2 of 3 | 404 CU | **313 CU** |
+| `MintTo`, multisig 2 of 3 | 376 CU | **282 CU** |
 
-Rejected instructions average 95 CU against 214 CU in `p-token`. Most of that gap
-is `p-token` logging the error message, which `lean-token` does not do.
+Rejected instructions mostly cost less than in `p-token`, but most of that gap is
+`p-token` logging the error message, which `lean-token` does not do.
 
 **Intended difference.** `lean-token` rejects an instruction that would wrap a
 balance or the supply around `u64`: a transfer or mint into a balance near
 `u64::MAX`, or a burn larger than the supply. `p-token` lets those wrap, relying on
 the supply invariant to make such states unreachable.
+
+**Rent.** The rent sysvar carries its exemption threshold as an `f64`. Only the two
+values in use, 1.0 and 2.0, are supported; any other makes the initialize
+instructions fail. Both are covered by scenarios.
+
+**Compiler.** `lean-token` builds against a
+[fork of `lean-svm`](https://github.com/Seinarukiro2/lean-svm/tree/sol-get-rent-sysvar)
+that adds the `sol_get_rent_sysvar` syscall, one commit on top of upstream.
 
 ## What is proved
 
@@ -59,14 +72,14 @@ the program's entrypoint:
   the resulting machine state exactly.
 - **`entrypoint_plain_conserves`**: a plain transfer preserves the sum of the two
   balances as natural numbers.
-- **`parseFrame_eq`**: recognizing the three-account shape never writes, never
+- **`parseFrame_eq`**: recognizing the usual `Transfer` shape never writes, never
   fails, and succeeds exactly when `Spec.FrameOk` holds.
 
-A *plain* transfer (`Spec.Plain`) is a non-zero, covered amount between two
-initialized token accounts of the same mint, signed by the source's owner, with
-no delegate acting and no wrapped SOL.
+A *plain* transfer (`Spec.Plain`) is three accounts carrying a non-zero, covered
+amount between two initialized token accounts of the same mint, signed by the
+source's owner, with no delegate acting and no wrapped SOL.
 
-Nothing else is proved yet: not the other four instructions, and not delegated,
+Nothing else is proved yet: not the other six instructions, and not delegated,
 wrapped-SOL, multisig, self- or zero-amount transfers, or rejected ones. Those are
 covered by the differential scenarios only.
 

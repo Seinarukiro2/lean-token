@@ -57,6 +57,26 @@ namespace Token2022Id
   abbrev limb3 : UInt64 := 0xfc8ba1d828f9bdfe
 end Token2022Id
 
+/- `So11111111111111111111111111111111111111112`, the wrapped-SOL mint. -/
+namespace NativeMintId
+  abbrev limb0 : UInt64 := 0x8481abfe57889b06
+  abbrev limb1 : UInt64 := 0x35c01846637f68fb
+  abbrev limb2 : UInt64 := 0x553beb1adc39c4da
+  abbrev limb3 : UInt64 := 0x0100000000f0a098
+end NativeMintId
+
+/- The `Rent` sysvar as `sol_get_rent_sysvar` writes it. -/
+namespace Rent
+  abbrev size             : UInt64 := 24
+  abbrev lamportsPerByte  : UInt64 := 0
+  /-- An `f64`, compared here only as a bit pattern. -/
+  abbrev threshold        : UInt64 := 8
+  abbrev thresholdTwo     : UInt64 := 0x4000000000000000
+  abbrev thresholdOne     : UInt64 := 0x3FF0000000000000
+  /-- Bytes of account metadata that rent is charged for besides the data. -/
+  abbrev storageOverhead  : UInt64 := 128
+end Rent
+
 /- `1nc1nerator11111111111111111111111111111111` as little-endian limbs. -/
 namespace IncineratorId
   abbrev limb0 : UInt64 := 0x6011348d72903300
@@ -64,6 +84,10 @@ namespace IncineratorId
   abbrev limb2 : UInt64 := 0xa69cf7cccd2e4dd4
   abbrev limb3 : UInt64 := 0x00000000e13800e1
 end IncineratorId
+
+/-- The first two header bytes of a serialized account, read as a `u16`, when it is
+    not a duplicate (`0xFF`) and signed the transaction (`1`). -/
+abbrev signedNonDupHeader : UInt16 := 0x01FF
 
 /- Input-buffer offsets that are fixed once the first two accounts are distinct
     165-byte token accounts. -/
