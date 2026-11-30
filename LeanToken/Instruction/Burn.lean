@@ -1,0 +1,49 @@
+/-
+  Burn (8)
+
+  Accounts: source, mint, authority, multisig signers. Data: `amount : u64`.
+-/
+import LeanToken.Authority
+
+open LeanSVM
+
+namespace LeanToken.Burn
+
+open Layout
+
+abbrev discriminator : UInt8 := 8
+
+structure Context where
+  source    : AccountView
+  mint      : AccountView
+  authority : AccountView
+  signers   : Authority.Signers
+  ix        : Ptr
+  amount    : UInt64
+
+@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+  let src := ctx.source
+  let mint := ctx.mint
+  let srcState ← loadState src false
+  if srcState != AccountState.initialized then requireValidState srcState
+  requireMint mint false
+  SolanaM.require (srcState == AccountState.initialized) TokenError.accountFrozen
+  SolanaM.require ((← loadU8 (fieldPtr src TokenAccount.nativeTag) 0) != 1)
+    TokenError.nativeNotSupported
+  let srcAmount ← loadU64 (fieldPtr src TokenAccount.amount) 0
+  SolanaM.require (srcAmount >= ctx.amount) TokenError.insufficientFunds
+  requireKeyEq (AccountView.keyPtr mint) (fieldPtr src TokenAccount.mint)
+    TokenError.mintMismatch
+  if !(← ownerIsSystemOrIncinerator src) then
+    Authority.requireSpend src ctx.authority ctx.ix ctx.signers ctx.amount
+      (consume := true) direct
+  if ctx.amount == 0 then
+    requireOwnedByProgram src ctx.ix
+    requireOwnedByProgram mint ctx.ix
+  else
+    let supply ← loadU64 (fieldPtr mint Mint.supply) 0
+    SolanaM.require (supply >= ctx.amount) TokenError.overflow
+    storeU64 (fieldPtr src TokenAccount.amount) 0 (srcAmount - ctx.amount)
+    storeU64 (fieldPtr mint Mint.supply) 0 (supply - ctx.amount)
+
+end LeanToken.Burn

@@ -1,42 +1,14 @@
 use {
-    crate::state::{Multisig, TokenAccount, RENT_EXEMPT_LAMPORTS},
-    solana_address::{address, Address},
+    super::{
+        amount_data, token_account, Expect, MultisigSetup, Owner, Scenario, SYSTEM_PROGRAM_ID,
+        TOKEN_2022_ID,
+    },
+    crate::state::{TokenAccount, RENT_EXEMPT_LAMPORTS},
+    solana_address::Address,
     solana_instruction::account_meta::AccountMeta,
     solana_keypair::Keypair,
     solana_signer::Signer,
 };
-
-const TOKEN_2022_ID: Address = address!("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
-const SYSTEM_PROGRAM_ID: Address = address!("11111111111111111111111111111111");
-
-#[derive(Clone, Copy)]
-pub enum Owner {
-    Program,
-    Other(Address),
-}
-
-pub struct AccountSpec {
-    pub lamports: u64,
-    pub data: Vec<u8>,
-    pub owner: Owner,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Expect {
-    Agree,
-    /// `lean-token` rejects where `p-token` succeeds: only for states the supply
-    /// invariant makes unreachable on chain.
-    Stricter,
-}
-
-pub struct Scenario {
-    pub name: &'static str,
-    pub accounts: Vec<(Address, AccountSpec)>,
-    pub metas: Vec<AccountMeta>,
-    pub data: Vec<u8>,
-    pub signers: Vec<Keypair>,
-    pub expect: Expect,
-}
 
 /// A transfer in terms of token state; `build` lowers it to a `Scenario`.
 struct Transfer {
@@ -50,14 +22,8 @@ struct Transfer {
     authority_signer: Option<Keypair>,
 }
 
-fn token_account(address: Address, account: &TokenAccount, lamports: u64) -> (Address, AccountSpec) {
-    (address, AccountSpec { lamports, data: account.pack(), owner: Owner::Program })
-}
-
 fn transfer_data(amount: u64) -> Vec<u8> {
-    let mut data = vec![3u8];
-    data.extend_from_slice(&amount.to_le_bytes());
-    data
+    amount_data(3, amount)
 }
 
 impl Transfer {
@@ -73,6 +39,7 @@ impl Transfer {
             state: 1,
             native: None,
             delegated_amount: 0,
+            close_authority: None,
         };
         Self {
             source_address: Address::new_unique(),
@@ -129,42 +96,11 @@ impl Transfer {
         }
     }
 
-    /// `present` lists the extra accounts passed and whether each signs.
-    fn build_multisig(
-        mut self,
-        name: &'static str,
-        required: u8,
-        members: &[&Keypair],
-        present: &[(&Keypair, bool)],
-        multisig_owner: Owner,
-        initialized: u8,
-    ) -> Scenario {
-        let multisig_address = Address::new_unique();
-        self.source.owner = multisig_address;
-        self.authority = multisig_address;
+    fn build_multisig(mut self, name: &'static str, multisig: MultisigSetup) -> Scenario {
+        self.source.owner = multisig.address;
+        self.authority = multisig.address;
         self.authority_signer = None;
-        let mut scenario = self.build(name);
-        scenario.accounts.push((
-            multisig_address,
-            AccountSpec {
-                lamports: RENT_EXEMPT_LAMPORTS,
-                data: Multisig {
-                    required,
-                    signers: members.iter().map(|member| member.pubkey()).collect(),
-                    initialized,
-                }
-                .pack(),
-                owner: multisig_owner,
-            },
-        ));
-        for (keypair, signs) in present {
-            scenario.metas.push(AccountMeta::new_readonly(keypair.pubkey(), *signs));
-            let already_signing = scenario.signers.iter().any(|s| s.pubkey() == keypair.pubkey());
-            if *signs && !already_signing {
-                scenario.signers.push(keypair.insecure_clone());
-            }
-        }
-        scenario
+        self.build(name).with_multisig(multisig)
     }
 }
 
@@ -263,54 +199,41 @@ fn wrapped_sol() -> Vec<Scenario> {
 fn multisig() -> Vec<Scenario> {
     let [a, b, c, outsider] = [(); 4].map(|_| Keypair::new());
     let members = [&a, &b, &c];
-    let two_of_three = |name, present: &[(&Keypair, bool)]| {
-        Transfer::new().build_multisig(name, 2, &members, present, Owner::Program, 1)
-    };
+    let two_of_three = |present: &[(&Keypair, bool)]| MultisigSetup::new(2, &members, present);
+    let case = |name, multisig| Transfer::new().build_multisig(name, multisig);
+    let both = [(&a, true), (&b, true)];
     vec![
-        two_of_three("multisig 2 of 3", &[(&a, true), (&c, true)]),
-        two_of_three("multisig, all three sign", &[(&a, true), (&b, true), (&c, true)]),
-        two_of_three("multisig, one signature short", &[(&b, true)]),
-        two_of_three("multisig, no signer accounts", &[]),
-        two_of_three("multisig, member present but unsigned", &[(&a, true), (&b, false)]),
-        two_of_three("multisig, outsider does not count", &[(&a, true), (&outsider, true)]),
-        two_of_three("multisig, outsider ignored", &[(&outsider, false), (&a, true), (&b, true)]),
-        two_of_three("multisig, same signer passed twice", &[(&a, true), (&a, true)]),
-        Transfer::new().build_multisig(
+        case("multisig 2 of 3", two_of_three(&[(&a, true), (&c, true)])),
+        case("multisig, all three sign", two_of_three(&[(&a, true), (&b, true), (&c, true)])),
+        case("multisig, one signature short", two_of_three(&[(&b, true)])),
+        case("multisig, no signer accounts", two_of_three(&[])),
+        case("multisig, member present but unsigned", two_of_three(&[(&a, true), (&b, false)])),
+        case("multisig, outsider does not count", two_of_three(&[(&a, true), (&outsider, true)])),
+        case(
+            "multisig, outsider ignored",
+            two_of_three(&[(&outsider, false), (&a, true), (&b, true)]),
+        ),
+        case("multisig, same signer passed twice", two_of_three(&[(&a, true), (&a, true)])),
+        case(
             "multisig, key registered twice",
-            2,
-            &[&a, &a, &b],
-            &[(&a, true)],
-            Owner::Program,
-            1,
+            MultisigSetup::new(2, &[&a, &a, &b], &[(&a, true)]),
         ),
-        Transfer::new().build_multisig(
-            "multisig, uninitialized",
-            2,
-            &members,
-            &[(&a, true), (&b, true)],
-            Owner::Program,
-            0,
-        ),
-        Transfer::new().build_multisig(
+        case("multisig, uninitialized", two_of_three(&both).initialized(0)),
+        case(
             "multisig owned by Token-2022",
-            2,
-            &members,
-            &[(&a, true), (&b, true)],
-            Owner::Other(TOKEN_2022_ID),
-            1,
+            two_of_three(&both).owned_by(Owner::Other(TOKEN_2022_ID)),
         ),
-        Transfer::new().build_multisig(
+        case(
             "multisig-sized account of another program",
-            2,
-            &members,
-            &[(&a, true), (&b, true)],
-            Owner::Other(SYSTEM_PROGRAM_ID),
-            1,
+            two_of_three(&both).owned_by(Owner::Other(SYSTEM_PROGRAM_ID)),
         ),
         {
             let mut transfer = Transfer::new();
             transfer.amount = 0;
-            transfer.build_multisig("multisig, zero amount", 1, &members, &[(&b, true)], Owner::Program, 1)
+            transfer.build_multisig(
+                "multisig, zero amount",
+                MultisigSetup::new(1, &members, &[(&b, true)]),
+            )
         },
     ]
 }

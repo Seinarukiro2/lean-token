@@ -23,6 +23,17 @@ namespace TokenAccount
   abbrev closeAuth       : UInt64 := 133
 end TokenAccount
 
+namespace Mint
+  abbrev size          : UInt64 := 82
+  abbrev authorityTag  : UInt64 := 0
+  abbrev authority     : UInt64 := 4
+  abbrev supply        : UInt64 := 36
+  abbrev decimals      : UInt64 := 44
+  abbrev isInitialized : UInt64 := 45
+  abbrev freezeAuthTag : UInt64 := 46
+  abbrev freezeAuth    : UInt64 := 50
+end Mint
+
 namespace AccountState
   abbrev uninitialized : UInt8 := 0
   abbrev initialized   : UInt8 := 1
@@ -46,6 +57,14 @@ namespace Token2022Id
   abbrev limb3 : UInt64 := 0xfc8ba1d828f9bdfe
 end Token2022Id
 
+/- `1nc1nerator11111111111111111111111111111111` as little-endian limbs. -/
+namespace IncineratorId
+  abbrev limb0 : UInt64 := 0x6011348d72903300
+  abbrev limb1 : UInt64 := 0xdb00ffbf11c9bd79
+  abbrev limb2 : UInt64 := 0xa69cf7cccd2e4dd4
+  abbrev limb3 : UInt64 := 0x00000000e13800e1
+end IncineratorId
+
 /- Input-buffer offsets that are fixed once the first two accounts are distinct
     165-byte token accounts. -/
 namespace TransferFrame
@@ -60,5 +79,19 @@ namespace TransferFrame
   theorem authority_eq : authority = destination + accountStride TokenAccount.size := by decide
   theorem ixLenBase_eq : ixLenBase = authority + accountStride 0 := by decide
 end TransferFrame
+
+/- The same for `TransferChecked`: source, mint, destination, authority. -/
+namespace TransferCheckedFrame
+  abbrev source      : UInt64 := 0x0008
+  abbrev mint        : UInt64 := 0x2910
+  abbrev destination : UInt64 := 0x51c8
+  abbrev authority   : UInt64 := 0x7ad0
+  abbrev ixLenBase   : UInt64 := 0xa330
+
+  theorem mint_eq : mint = source + accountStride TokenAccount.size := by decide
+  theorem destination_eq : destination = mint + accountStride Mint.size := by decide
+  theorem authority_eq : authority = destination + accountStride TokenAccount.size := by decide
+  theorem ixLenBase_eq : ixLenBase = authority + accountStride 0 := by decide
+end TransferCheckedFrame
 
 end LeanToken.Layout

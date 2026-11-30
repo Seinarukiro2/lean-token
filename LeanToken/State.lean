@@ -1,0 +1,53 @@
+import LeanToken.Core
+
+open LeanSVM
+
+namespace LeanToken
+
+open Layout
+
+/-- State byte of the token account `acc`; `sized` asserts its length is already known. -/
+@[inline] def loadState (acc : AccountView) (sized : Bool) : SolanaM UInt8 := do
+  if !sized then
+    SolanaM.require ((← AccountView.dataLen acc) == TokenAccount.size) Err.invalidAccountData
+  loadU8 (fieldPtr acc TokenAccount.state) 0
+
+@[inline] def requireValidState (state : UInt8) : SolanaM Unit := do
+  SolanaM.require (state != AccountState.uninitialized) Err.uninitializedAccount
+  SolanaM.require (state <= AccountState.frozen) Err.invalidAccountData
+
+/-- Require an initialized token account that is not frozen. -/
+@[inline] def requireUsable (acc : AccountView) : SolanaM Unit := do
+  let state ← loadState acc false
+  if state != AccountState.initialized then
+    requireValidState state
+    SolanaM.fail TokenError.accountFrozen
+
+@[inline] def requireMint (mint : AccountView) (sized : Bool) : SolanaM Unit := do
+  if !sized then
+    SolanaM.require ((← AccountView.dataLen mint) == Mint.size) Err.invalidAccountData
+  let initialized ← loadU8 (fieldPtr mint Mint.isInitialized) 0
+  if initialized != 1 then
+    SolanaM.require (initialized == 0) Err.invalidAccountData
+    SolanaM.fail Err.uninitializedAccount
+
+/-- The runtime checks ownership only on write, so paths that write nothing check it here. -/
+@[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
+  requireKeyEq (AccountView.ownerPtr acc) (← programIdAfter ix) Err.incorrectProgramId
+
+@[inline] def isIncinerator (key : Ptr) : SolanaM Bool :=
+  keyIs key IncineratorId.limb0 IncineratorId.limb1 IncineratorId.limb2 IncineratorId.limb3
+
+/-- Whether the token account's owner field is the system program or the incinerator.
+    Such accounts can be burned from and closed by anyone. -/
+@[inline] def ownerIsSystemOrIncinerator (acc : AccountView) : SolanaM Bool := do
+  let owner := fieldPtr acc TokenAccount.owner
+  let limb0 ← loadU64 owner 0
+  let mut ownerless := false
+  if limb0 == 0 then
+    ownerless ← keyIs owner 0 0 0 0
+  else if limb0 == IncineratorId.limb0 then
+    ownerless ← isIncinerator owner
+  return ownerless
+
+end LeanToken

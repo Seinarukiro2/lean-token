@@ -1,0 +1,50 @@
+/-
+  MintTo (7)
+
+  Accounts: mint, destination, mint authority, multisig signers. Data: `amount : u64`.
+-/
+import LeanToken.Authority
+
+open LeanSVM
+
+namespace LeanToken.MintTo
+
+open Layout
+
+abbrev discriminator : UInt8 := 7
+
+structure Context where
+  mint        : AccountView
+  destination : AccountView
+  authority   : AccountView
+  signers     : Authority.Signers
+  ix          : Ptr
+  amount      : UInt64
+
+@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+  let mint := ctx.mint
+  let dst := ctx.destination
+  requireUsable dst
+  SolanaM.require ((← loadU8 (fieldPtr dst TokenAccount.nativeTag) 0) != 1)
+    TokenError.nativeNotSupported
+  requireKeyEq (AccountView.keyPtr mint) (fieldPtr dst TokenAccount.mint)
+    TokenError.mintMismatch
+  requireMint mint false
+  SolanaM.require ((← loadU8 (fieldPtr mint Mint.authorityTag) 0) == 1) TokenError.fixedSupply
+  requireKeyEq (fieldPtr mint Mint.authority) (AccountView.keyPtr ctx.authority)
+    TokenError.ownerMismatch
+  Authority.requireApproval ctx.authority ctx.ix ctx.signers direct
+  if ctx.amount == 0 then
+    requireOwnedByProgram mint ctx.ix
+    requireOwnedByProgram dst ctx.ix
+  else
+    let supply ← loadU64 (fieldPtr mint Mint.supply) 0
+    let supply' := supply + ctx.amount
+    SolanaM.require (supply' >= supply) TokenError.overflow
+    let dstAmount ← loadU64 (fieldPtr dst TokenAccount.amount) 0
+    let dstAmount' := dstAmount + ctx.amount
+    SolanaM.require (dstAmount' >= dstAmount) TokenError.overflow
+    storeU64 (fieldPtr mint Mint.supply) 0 supply'
+    storeU64 (fieldPtr dst TokenAccount.amount) 0 dstAmount'
+
+end LeanToken.MintTo

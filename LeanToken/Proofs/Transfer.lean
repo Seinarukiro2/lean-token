@@ -47,8 +47,8 @@ instance (input : Ptr) (s : SvmState) : Decidable (FrameOk input s) := by
 
 def frameContext (input : Ptr) (s : SvmState) : Context :=
   { source := source input, destination := destination input, authority := authority input,
-    signers := { first := source input, cursor := ix input s, count := 0 },
-    ix := ix input s, ixLen := s.readU64 (ix input s + 0), amount := amount input s }
+    signers := { input, cursor := ix input s, skipped := 3 },
+    ix := ix input s, amount := amount input s }
 
 /-- A non-zero, covered transfer between two initialized accounts of one mint,
     signed by the source's owner, with no delegate and no wrapped SOL. -/
@@ -85,15 +85,6 @@ theorem ite_run {α : Type} (c : Prop) [Decidable c] (a b : SolanaM α) (s : Svm
     (if c then a else b) s = if c then a s else b s := by
   split <;> rfl
 
-theorem keyEq_eq (a b : Ptr) (s : SvmState) :
-    keyEq a b s = .ok (decide (KeyEq s a b)) s := by
-  unfold keyEq KeyEq
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64, ite_run,
-    bne_iff_ne, ne_eq]
-  repeat' split
-  all_goals simp_all
-  exact Bool.eq_iff_iff.mpr (by simp)
-
 theorem toNat_sub_add_conserve (x y a : UInt64) (hx : a ≤ x) (hy : y ≤ y + a) :
     (x - a).toNat + (y + a).toNat = x.toNat + y.toNat := by
   rw [UInt64.toNat_sub_of_le _ _ hx]
@@ -119,12 +110,13 @@ theorem parseFrame_eq (input : Ptr) (s : SvmState) :
 theorem entrypoint_plain (input : Ptr) (s : SvmState) (h : Plain input s) :
     entrypoint input s = .ok () (applied input s) := by
   obtain ⟨hf, hnz, hsrc, hdst, hdel, hnat, hcov, hovf, hmint, hown, hsig⟩ := h
+  unfold KeyEq at hmint hown
   unfold entrypoint
   simp only [Bind.bind, SolanaM.bind, parseFrame_eq, hf, ite_true]
-  unfold process authorize move loadState rejectStates requireValidState
-    Authority.requireApproval checkedAdd64 frameKnown frameContext
+  unfold process Authority.requireSpend move loadState rejectStates requireValidState
+    Authority.requireApproval requireKeyEq checkedAdd64 frameKnown frameContext
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, loadU64, loadU8,
-    storeU64, rawLoadU64, rawLoadU8, rawStoreU64, AccountView.isSigner, ite_run, keyEq_eq,
+    storeU64, rawLoadU64, rawLoadU8, rawStoreU64, AccountView.isSigner, ite_run,
     bne_iff_ne, ne_eq, beq_iff_eq, applied, balance, balancePtr] at *
   simp_all
 

@@ -6,11 +6,16 @@ namespace LeanToken
 
 /- `TokenError` codes, numbered as in `spl-token`. -/
 namespace TokenError
-  abbrev insufficientFunds  : UInt64 := 1
-  abbrev mintMismatch       : UInt64 := 3
-  abbrev ownerMismatch      : UInt64 := 4
-  abbrev invalidInstruction : UInt64 := 12
-  abbrev accountFrozen      : UInt64 := 17
+  abbrev insufficientFunds    : UInt64 := 1
+  abbrev mintMismatch         : UInt64 := 3
+  abbrev ownerMismatch        : UInt64 := 4
+  abbrev fixedSupply          : UInt64 := 5
+  abbrev nativeNotSupported   : UInt64 := 10
+  abbrev nonNativeHasBalance  : UInt64 := 11
+  abbrev invalidInstruction   : UInt64 := 12
+  abbrev overflow             : UInt64 := 14
+  abbrev accountFrozen        : UInt64 := 17
+  abbrev mintDecimalsMismatch : UInt64 := 18
 end TokenError
 
 @[inline] def fieldPtr (acc : AccountView) (field : UInt64) : Ptr :=
@@ -21,6 +26,23 @@ end TokenError
   if (← loadU64 a 8)  != (← loadU64 b 8)  then return false
   if (← loadU64 a 16) != (← loadU64 b 16) then return false
   return (← loadU64 a 24) == (← loadU64 b 24)
+
+@[inline] def requireKeyEq (a b : Ptr) (error : UInt64) : SolanaM Unit := do
+  SolanaM.require ((← loadU64 a 0)  == (← loadU64 b 0))  error
+  SolanaM.require ((← loadU64 a 8)  == (← loadU64 b 8))  error
+  SolanaM.require ((← loadU64 a 16) == (← loadU64 b 16)) error
+  SolanaM.require ((← loadU64 a 24) == (← loadU64 b 24)) error
+
+/-- Address of the executing program's id, given the address of the
+    instruction-data length that precedes the data and the id. -/
+@[inline] def programIdAfter (ix : Ptr) : SolanaM Ptr := return ix + (← loadU64 ix 0) + 8
+
+/-- Whether the key at `a` consists of the given little-endian limbs. -/
+@[inline] def keyIs (a : Ptr) (l0 l1 l2 l3 : UInt64) : SolanaM Bool := do
+  if (← loadU64 a 0)  != l0 then return false
+  if (← loadU64 a 8)  != l1 then return false
+  if (← loadU64 a 16) != l2 then return false
+  return (← loadU64 a 24) == l3
 
 theorem UInt64.toNat_pred_lt {n : UInt64} (h : ¬ n = 0) : (n - 1).toNat < n.toNat := by
   have hpos : 0 < n.toNat := by

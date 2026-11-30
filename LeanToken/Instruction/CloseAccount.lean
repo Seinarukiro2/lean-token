@@ -1,0 +1,55 @@
+/-
+  CloseAccount (9)
+
+  Accounts: source, destination, authority, multisig signers. No data.
+-/
+import LeanToken.Authority
+
+open LeanSVM
+
+namespace LeanToken.CloseAccount
+
+open Layout
+
+abbrev discriminator : UInt8 := 9
+
+structure Context where
+  source      : AccountView
+  destination : AccountView
+  authority   : AccountView
+  signers     : Authority.Signers
+  ix          : Ptr
+
+/-- Hand the account back to the system program: no owner, no lamports, no data. -/
+@[inline] def close (acc : AccountView) : SolanaM Unit := do
+  let owner := AccountView.ownerPtr acc
+  storeU64 owner 0 0
+  storeU64 owner 8 0
+  storeU64 owner 16 0
+  storeU64 owner 24 0
+  AccountView.setLamports acc 0
+  storeU64 acc ABI.accDataLenOffset 0
+
+@[inline] def process (ctx : Context) (direct : Bool) : SolanaM Unit := do
+  let src := ctx.source
+  let dst := ctx.destination
+  SolanaM.require (src != dst) Err.invalidAccountData
+  let state ← loadState src false
+  if state != AccountState.initialized then requireValidState state
+  if (← loadU8 (fieldPtr src TokenAccount.nativeTag) 0) != 1 then
+    SolanaM.require ((← loadU64 (fieldPtr src TokenAccount.amount) 0) == 0)
+      TokenError.nonNativeHasBalance
+  if ← ownerIsSystemOrIncinerator src then
+    SolanaM.require (← isIncinerator (AccountView.keyPtr dst)) Err.invalidAccountData
+  else
+    let closer :=
+      if (← loadU8 (fieldPtr src TokenAccount.closeAuthTag) 0) == 1
+      then fieldPtr src TokenAccount.closeAuth
+      else fieldPtr src TokenAccount.owner
+    requireKeyEq closer (AccountView.keyPtr ctx.authority) TokenError.ownerMismatch
+    Authority.requireApproval ctx.authority ctx.ix ctx.signers direct
+  let lamports ← checkedAdd64 (← AccountView.lamports dst) (← AccountView.lamports src)
+  AccountView.setLamports dst lamports
+  close src
+
+end LeanToken.CloseAccount

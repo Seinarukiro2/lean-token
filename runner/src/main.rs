@@ -77,28 +77,33 @@ fn main() {
     let p_token = read("reference/pinocchio_token_program.so");
 
     let mut unexpected = 0;
-    println!("{:<44} {:>10} {:>10}  outcome", "scenario", "lean-token", "p-token");
-    for scenario in scenarios::all() {
-        let (ours, our_units) = run(&scenario, LEAN_TOKEN_ID, &lean_token);
-        let (reference, reference_units) = run(&scenario, P_TOKEN_ID, &p_token);
+    for (group, scenarios) in scenarios::all() {
+        println!("\n{:<44} {:>10} {:>10}  outcome", group, "lean-token", "p-token");
+        for scenario in scenarios {
+            let (ours, our_units) = run(&scenario, LEAN_TOKEN_ID, &lean_token);
+            let (reference, reference_units) = run(&scenario, P_TOKEN_ID, &p_token);
 
-        let pass = match scenario.expect {
-            Expect::Agree => ours == reference,
-            Expect::Stricter => ours.error.is_some() && reference.error.is_none(),
-        };
-        if !pass {
-            unexpected += 1;
+            let pass = match scenario.expect {
+                Expect::Agree => ours == reference,
+                Expect::Stricter => ours.error.is_some() && reference.error.is_none(),
+            };
+            if !pass {
+                unexpected += 1;
+            }
+            let outcome = match (&ours.error, pass) {
+                (_, false) => format!(
+                    "UNEXPECTED: ours {:?}, p-token {:?}",
+                    ours.error.as_deref().unwrap_or("ok"),
+                    reference.error.as_deref().unwrap_or("ok"),
+                ),
+                (None, true) => "ok".to_string(),
+                (Some(error), true) => error.clone(),
+            };
+            println!(
+                "  {:<42} {:>7} CU {:>7} CU  {}",
+                scenario.name, our_units, reference_units, outcome
+            );
         }
-        let outcome = match (&ours.error, pass) {
-            (_, false) => format!(
-                "UNEXPECTED: ours {:?}, p-token {:?}",
-                ours.error.as_deref().unwrap_or("ok"),
-                reference.error.as_deref().unwrap_or("ok"),
-            ),
-            (None, true) => "ok".to_string(),
-            (Some(error), true) => error.clone(),
-        };
-        println!("{:<44} {:>7} CU {:>7} CU  {}", scenario.name, our_units, reference_units, outcome);
     }
 
     if unexpected > 0 {

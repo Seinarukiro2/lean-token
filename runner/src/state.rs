@@ -12,6 +12,7 @@ pub struct TokenAccount {
     /// `Some(reserve)` marks a wrapped-SOL account.
     pub native: Option<u64>,
     pub delegated_amount: u64,
+    pub close_authority: Option<Address>,
 }
 
 impl TokenAccount {
@@ -32,6 +33,10 @@ impl TokenAccount {
             data[113..121].copy_from_slice(&reserve.to_le_bytes());
         }
         data[121..129].copy_from_slice(&self.delegated_amount.to_le_bytes());
+        if let Some(close_authority) = self.close_authority {
+            data[129] = 1;
+            data[133..165].copy_from_slice(close_authority.as_ref());
+        }
         data
     }
 }
@@ -53,6 +58,30 @@ impl Multisig {
         for (index, signer) in self.signers.iter().enumerate() {
             data[3 + 32 * index..35 + 32 * index].copy_from_slice(signer.as_ref());
         }
+        data
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Mint {
+    pub authority: Option<Address>,
+    pub supply: u64,
+    pub decimals: u8,
+    pub initialized: u8,
+}
+
+impl Mint {
+    pub const LEN: usize = 82;
+
+    pub fn pack(&self) -> Vec<u8> {
+        let mut data = vec![0u8; Self::LEN];
+        if let Some(authority) = self.authority {
+            data[0] = 1;
+            data[4..36].copy_from_slice(authority.as_ref());
+        }
+        data[36..44].copy_from_slice(&self.supply.to_le_bytes());
+        data[44] = self.decimals;
+        data[45] = self.initialized;
         data
     }
 }
