@@ -20,7 +20,6 @@ structure Context where
   /-- The outcome of `Authority.verdict` if already known; `none` if the authority
       is not `Multisig`-sized and its signature is still to be checked. -/
   verdict     : Option UInt64
-  ix          : Ptr
 
 /-- Hand the account back to the system program: no owner, no lamports, no data. -/
 @[inline] def close (acc : AccountView) : SolanaM Unit := do

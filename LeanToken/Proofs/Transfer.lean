@@ -47,7 +47,7 @@ instance (input : Ptr) (s : SvmState) : Decidable (FrameOk input s) := by
 
 def frameContext (input : Ptr) (s : SvmState) : Context :=
   { source := source input, destination := destination input, authority := authority input,
-    ix := ixBehind (authority input) (input + TransferFrame.ixLenBase),
+    programId := some (programIdBehind (authority input) (input + TransferFrame.ixLenBase)),
     amount := amount input s, verdict := some 0 }
 
 /-- Three accounts carrying a non-zero, covered transfer between two initialized

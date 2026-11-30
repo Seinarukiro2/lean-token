@@ -1,5 +1,6 @@
 //! Runs every scenario through `lean-token` and `p-token` in LiteSVM from the same
-//! starting state and requires the same error or the same resulting accounts.
+//! starting state and requires the same error, or the same resulting accounts and
+//! return data.
 
 mod scenarios;
 mod state;
@@ -24,6 +25,7 @@ const LEAN_TOKEN_ID: Address = address!("LeanToken111111111111111111111111111111
 struct Outcome {
     error: Option<String>,
     accounts: Vec<(u64, Vec<u8>)>,
+    return_data: Vec<u8>,
 }
 
 fn run(scenario: &Scenario, program_id: Address, elf: &[u8]) -> (Outcome, u64) {
@@ -55,9 +57,9 @@ fn run(scenario: &Scenario, program_id: Address, elf: &[u8]) -> (Outcome, u64) {
     let message = Message::new(&[ix], Some(&payer.pubkey()));
     let tx = Transaction::new(&signers, message, svm.latest_blockhash());
 
-    let (error, compute_units) = match svm.send_transaction(tx) {
-        Ok(meta) => (None, meta.compute_units_consumed),
-        Err(failed) => (Some(format!("{:?}", failed.err)), failed.meta.compute_units_consumed),
+    let (error, meta) = match svm.send_transaction(tx) {
+        Ok(meta) => (None, meta),
+        Err(failed) => (Some(format!("{:?}", failed.err)), failed.meta),
     };
     let accounts = scenario
         .accounts
@@ -67,7 +69,7 @@ fn run(scenario: &Scenario, program_id: Address, elf: &[u8]) -> (Outcome, u64) {
             (account.lamports, account.data)
         })
         .collect();
-    (Outcome { error, accounts }, compute_units)
+    (Outcome { error, accounts, return_data: meta.return_data.data }, meta.compute_units_consumed)
 }
 
 fn main() {

@@ -38,6 +38,11 @@ open Layout
     SolanaM.require (initialized == 0) Err.invalidAccountData
     SolanaM.fail Err.uninitializedAccount
 
+/-- Require an initialized mint, reporting anything else as an invalid mint. -/
+@[inline] def requireValidMint (mint : AccountView) : SolanaM Unit := do
+  SolanaM.require ((← AccountView.dataLen mint) == Mint.size) TokenError.invalidMint
+  SolanaM.require ((← loadU8 (fieldPtr mint Mint.isInitialized) 0) == 1) TokenError.invalidMint
+
 /-- Require an initialized, unfrozen token account that is not wrapped SOL. The
     usual account takes one comparison. -/
 @[inline] def requirePlain (acc : AccountView) : SolanaM Unit := do
@@ -77,8 +82,8 @@ structure MintCheck where
   requireMintWithDecimals check.mint check.decimals sized
 
 /-- The runtime checks ownership only on write, so paths that write nothing check it here. -/
-@[inline] def requireOwnedByProgram (acc : AccountView) (ix : Ptr) : SolanaM Unit := do
-  requireKeyEq (AccountView.ownerPtr acc) (← programIdAfter ix) Err.incorrectProgramId
+@[inline] def requireOwnedByProgram (acc : AccountView) (programId : Ptr) : SolanaM Unit := do
+  requireKeyEq (AccountView.ownerPtr acc) programId Err.incorrectProgramId
 
 /-- Where an instruction takes the rent parameters from: the sysvar account it was
     passed, or with `none` the syscall. -/

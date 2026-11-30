@@ -5,16 +5,15 @@ An SPL Token program written in Lean 4, compiled to Solana sBPF v3 by
 Lean and checked against [`p-token`](https://github.com/solana-program/token) in
 LiteSVM.
 
-> **Status: early.** Twenty-four instructions are implemented. Four are not, and
-> are rejected: `Batch`, `GetAccountDataSize`, `AmountToUiAmount` and
-> `UiAmountToAmount`. Not audited. Do not deploy.
+> **Status: early.** All twenty-eight instructions are implemented. Not audited.
+> Do not deploy.
 
 ## Results
 
-The instructions are run through 385 scenarios in LiteSVM against the `p-token`
+The instructions are run through 1,411 scenarios in LiteSVM against the `p-token`
 binary. Both programs start from byte-identical accounts and must end with the
-same error, or with the same lamports and data in every account. All 385 agree,
-with the intended difference described below.
+same error, or with the same lamports and data in every account and the same
+return data. All 1,411 agree, with the intended difference described below.
 
 The usual shape of each instruction, with distinct accounts and one signer:
 
@@ -23,51 +22,62 @@ The usual shape of each instruction, with distinct accounts and one signer:
 | `Transfer` | **62 CU** | 76 CU |
 | `TransferChecked` | **86 CU** | 105 CU |
 | `MintTo` | **80 CU** | 119 CU |
-| `MintToChecked` | **88 CU** | 161 CU |
-| `Burn` | **101 CU** | 123 CU |
-| `BurnChecked` | **110 CU** | 126 CU |
-| `Approve` | **66 CU** | 126 CU |
-| `ApproveChecked` | **109 CU** | 163 CU |
+| `MintToChecked` | **86 CU** | 161 CU |
+| `Burn` | **94 CU** | 123 CU |
+| `BurnChecked` | **111 CU** | 126 CU |
+| `Approve` | **67 CU** | 126 CU |
+| `ApproveChecked` | **111 CU** | 163 CU |
 | `Revoke` | **63 CU** | 108 CU |
 | `SetAuthority`, account owner | **80 CU** | 123 CU |
 | `FreezeAccount` | **74 CU** | 145 CU |
 | `ThawAccount` | **75 CU** | 141 CU |
-| `CloseAccount` | **79 CU** | 118 CU |
+| `CloseAccount` | **83 CU** | 118 CU |
 | `InitializeMint2` | **179 CU** | 201 CU |
 | `InitializeAccount3` | **219 CU** | 235 CU |
 | `InitializeMint` | **81 CU** | 87 CU |
-| `InitializeAccount` | **141 CU** | 150 CU |
-| `InitializeAccount2` | **159 CU** | 168 CU |
+| `InitializeAccount` | **143 CU** | 150 CU |
+| `InitializeAccount2` | **150 CU** | 168 CU |
 | `InitializeImmutableOwner` | **24 CU** | 38 CU |
 | `SyncNative` | **186 CU** | 201 CU |
-| `UnwrapLamports` | **91 CU** | 139 CU |
-| `WithdrawExcessLamports` | **216 CU** | 274 CU |
+| `UnwrapLamports` | **90 CU** | 139 CU |
+| `WithdrawExcessLamports` | **215 CU** | 274 CU |
+| `GetAccountDataSize` | **161 CU** | 183 CU |
+| `AmountToUiAmount`, 1234500 at 6 decimals | **321 CU** | 476 CU |
+| `UiAmountToAmount`, `1.5` at 6 decimals | **400 CU** | 587 CU |
 
 Some less common shapes have a loop-free path of their own:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` to the same account | **72 CU** | 124 CU |
-| `TransferChecked` to the same account | **107 CU** | 158 CU |
-| `Burn` from a system-owned account, unsigned | **105 CU** | 107 CU |
-| `CloseAccount` of a system-owned account, unsigned | **90 CU** | 118 CU |
+| `Transfer` to the same account | **73 CU** | 124 CU |
+| `TransferChecked` to the same account | **109 CU** | 158 CU |
+| `Burn` from a system-owned account, unsigned | **96 CU** | 107 CU |
+| `CloseAccount` of a system-owned account, unsigned | **89 CU** | 118 CU |
 
-Everything else goes through a general account walk and is slower than `p-token`:
+Everything else is served from a table of account addresses built in one walk of
+the input, and is mostly slower than `p-token`. That includes `Batch`, which runs
+each of its instructions that way:
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
-| `Transfer` with an extra account | 181 CU | **139 CU** |
-| `Transfer`, authority is also the source | 200 CU | **134 CU** |
-| `TransferChecked` with an extra account | 234 CU | **158 CU** |
-| `Transfer`, multisig 2 of 3 | 389 CU | **313 CU** |
-| `MintTo`, multisig 2 of 3 | 355 CU | **282 CU** |
-| `CloseAccount`, multisig 2 of 3 | 352 CU | **269 CU** |
-| `InitializeMultisig2`, 2 of 3 | 342 CU | **304 CU** |
-| `InitializeMultisig`, 2 of 3 | 259 CU | **189 CU** |
+| `Transfer` with an extra account | 182 CU | **139 CU** |
+| `Transfer`, authority is also the source | 204 CU | **134 CU** |
+| `TransferChecked` with an extra account | 218 CU | **158 CU** |
+| `Transfer`, multisig 2 of 3 | 366 CU | **313 CU** |
+| `MintTo`, multisig 2 of 3 | 356 CU | **282 CU** |
+| `CloseAccount`, multisig 2 of 3 | 342 CU | **269 CU** |
+| `InitializeMultisig2`, 2 of 3 | 314 CU | **304 CU** |
+| `InitializeMultisig`, 2 of 3 | 212 CU | **189 CU** |
+| `Batch` of one `Transfer` | 234 CU | **200 CU** |
+| `Batch` of two `Transfer`s | 394 CU | **352 CU** |
+| `Batch` of eleven `Transfer`s | 2,046 CU | **1,965 CU** |
+| `Batch`: `InitializeMint2`, `InitializeAccount3`, `MintTo` | 724 CU | **689 CU** |
 
-Of the 152 scenarios that succeed, `lean-token` is cheaper in 101 and dearer in 51:
-every multisig scenario, both instructions that create a multisig, and inputs with
-a surplus account or with one account in two roles.
+Of the scenarios, 685 are the others over again, each as the only instruction of a
+`Batch`. Of the 310 that succeed on their own, `lean-token` is cheaper in 256 and
+dearer in 54: every multisig scenario, both instructions that create a multisig,
+and inputs with a surplus account or with one account in two roles. Of the 320
+that succeed inside a `Batch`, it is cheaper in 145 and dearer in 175.
 
 Rejected instructions mostly cost less than in `p-token`, but most of that gap is
 `p-token` logging the error message, which `lean-token` does not do.
@@ -81,9 +91,15 @@ the supply invariant to make such states unreachable.
 values in use, 1.0 and 2.0, are supported; any other makes the instructions that
 need the rent-exempt minimum fail. Both are covered by scenarios.
 
+**Batch.** An instruction inside a batch is preceded by one byte for the length of
+its data. `lean-token` writes that length, as the `u64` the runtime would have put
+there, over the eight bytes before the data: bytes of the batch it has already
+read. The data is then framed like any instruction's and served by the same code.
+
 **Compiler.** `lean-token` builds against a
-[fork of `lean-svm`](https://github.com/Seinarukiro2/lean-svm/tree/sol-get-rent-sysvar)
-that adds the `sol_get_rent_sysvar` syscall, one commit on top of upstream.
+[fork of `lean-svm`](https://github.com/Seinarukiro2/lean-svm/tree/sol-set-return-data)
+that adds the `sol_get_rent_sysvar` and `sol_set_return_data` syscalls, two commits
+on top of upstream.
 
 ## What is proved
 
@@ -102,7 +118,7 @@ A *plain* transfer (`Spec.Plain`) is three accounts carrying a non-zero, covered
 amount between two initialized token accounts of the same mint, signed by the
 source's owner, with no delegate acting and no wrapped SOL.
 
-Nothing else is proved yet: not the other twenty-three instructions, and not delegated,
+Nothing else is proved yet: not the other twenty-seven instructions, and not delegated,
 wrapped-SOL, multisig, self- or zero-amount transfers, or rejected ones. Those are
 covered by the differential scenarios only.
 
@@ -124,8 +140,9 @@ covered by the differential scenarios only.
 | [`LeanToken/Core.lean`](LeanToken/Core.lean) | Error codes, field addressing, key comparison, walking serialized accounts |
 | [`LeanToken/State.lean`](LeanToken/State.lean) | Checks on token accounts and mints |
 | [`LeanToken/Authority.lean`](LeanToken/Authority.lean) | Signature, multisig and delegate approval |
-| [`LeanToken/Instruction/`](LeanToken/Instruction) | One file per instruction |
-| [`LeanToken/Program.lean`](LeanToken/Program.lean) | Input parsing, dispatch, entrypoint |
+| [`LeanToken/Instruction/`](LeanToken/Instruction) | The instructions, a file for each or for a few akin |
+| [`LeanToken/Dispatch.lean`](LeanToken/Dispatch.lean) | The general instance of every instruction, and `Batch` |
+| [`LeanToken/Program.lean`](LeanToken/Program.lean) | The entrypoint and the common shapes it runs inline |
 | [`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean) | Specification and proofs |
 | [`runner/`](runner) | LiteSVM differential test and CU benchmark against `p-token` |
 

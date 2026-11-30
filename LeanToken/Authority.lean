@@ -6,13 +6,6 @@ namespace LeanToken.Authority
 
 open Layout
 
-/-- The candidate multisig signers: the accounts of `input` after its first
-    `skipped`. `rest` is the entry after the third account. -/
-structure Signers where
-  input   : Ptr
-  rest    : Ptr
-  skipped : UInt64
-
 /-- The result of matching signers packs a set of matched slots in its low bits, the
     number of approvals above them, and a flag for a registered signer that was
     passed without having signed. -/
@@ -36,50 +29,41 @@ def matchSigner (signer : AccountView) (slot : Ptr) (bit count matched : UInt64)
 termination_by count.toNat
 decreasing_by exact UInt64.toNat_pred_lt h
 
-/-- Match each of the `count` entries from `cursor` on against the multisig's
-    registered keys. `first` is the first serialized account, from which duplicate
-    entries are resolved. -/
-def matchSigners (multisig first : AccountView) (cursor : Ptr) (count matched : UInt64) :
+/-- Match each of the `count` accounts whose addresses are listed from `cursor` on
+    against the multisig's registered keys. -/
+def matchSigners (multisig : AccountView) (cursor : Ptr) (count matched : UInt64) :
     SolanaM UInt64 := do
   if h : count = 0 then
     return matched
   else
-    let marker ← loadU8 cursor ABI.accDupOffset
-    let signer ←
-      if marker == ABI.nonDupMarker then pure cursor
-      else skipEntries first marker.toUInt64
+    let signer ← loadU64 cursor 0
     let slots := (← loadU8 (fieldPtr multisig Multisig.count) 0).toUInt64
     let matched ← matchSigner signer (fieldPtr multisig Multisig.signers) 1 slots matched
-    matchSigners multisig first (← nextEntry cursor) (count - 1) matched
+    matchSigners multisig (cursor + 8) (count - 1) matched
 termination_by count.toNat
 decreasing_by exact UInt64.toNat_pred_lt h
 
-@[inline] def isMultisig (authority : AccountView) (ix : Ptr) : SolanaM Bool := do
+@[inline] def isMultisig (authority : AccountView) (programId : Ptr) : SolanaM Bool := do
   if (← AccountView.dataLen authority) != Multisig.size then return false
-  if ← keyEq (AccountView.ownerPtr authority) (← programIdAfter ix) then return true
+  if ← keyEq (AccountView.ownerPtr authority) programId then return true
   keyIs (AccountView.ownerPtr authority)
     Token2022Id.limb0 Token2022Id.limb1 Token2022Id.limb2 Token2022Id.limb3
 
 /-- Whether `authority` approved: `0`, or the error to fail with. It signed, or it is
-    a multisig and enough of its signers did. Reads only, so an instruction can ask
-    up front, before it writes anything, and stay free of calls itself. `ix` is the
-    address of the instruction-data length. -/
-@[noinline] def verdict (authority : AccountView) (ix : Ptr) (signers : Signers) :
+    a multisig and enough of its signers did; the candidates are the `count`
+    accounts whose addresses are listed from `signers` on. Reads only, so an
+    instruction can ask up front, before it writes anything, and stay free of calls
+    itself. -/
+@[noinline] def verdict (authority : AccountView) (programId signers : Ptr) (count : UInt64) :
     SolanaM UInt64 := do
-  if !(← isMultisig authority ix) then
+  if !(← isMultisig authority programId) then
     return if ← AccountView.isSigner authority then 0 else Err.missingRequiredSignature
   let initialized ← loadU8 (fieldPtr authority Multisig.isInitialized) 0
   if initialized == 0 then return Err.uninitializedAccount
   if initialized != 1 then return Err.invalidAccountData
   let slots := (← loadU8 (fieldPtr authority Multisig.count) 0).toUInt64
   if slots > Multisig.maxSigners then return Err.invalidAccountData
-  let count := (← Input.numAccounts signers.input) - signers.skipped
-  let first := Input.firstAccount signers.input
-  let cursor ←
-    if signers.skipped == 3 then pure signers.rest
-    else if signers.skipped == 4 then nextEntry signers.rest
-    else skipEntries first signers.skipped
-  let matched ← matchSigners authority first cursor count 0
+  let matched ← matchSigners authority signers count 0
   if matched >= unsignedBit then return Err.missingRequiredSignature
   let required := (← loadU8 (fieldPtr authority Multisig.required) 0).toUInt64
   return if matched >>> 32 >= required then 0 else Err.missingRequiredSignature

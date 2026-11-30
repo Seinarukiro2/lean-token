@@ -15,27 +15,21 @@ open Layout
 abbrev discriminator  : UInt8 := 2
 abbrev discriminator2 : UInt8 := 19
 
-/-- Copy the keys of the `count` entries from `cursor` on into consecutive slots
-    from `slot` on. `first` is the first serialized account, from which duplicate
-    entries are resolved. -/
-def copySigners (first : AccountView) (cursor slot : Ptr) (count : UInt64) : SolanaM Unit := do
+/-- Copy the keys of the `count` accounts whose addresses are listed from `cursor`
+    on into consecutive slots from `slot` on. -/
+def copySigners (cursor slot : Ptr) (count : UInt64) : SolanaM Unit := do
   if h : count = 0 then
     return
   else
-    let marker ← loadU8 cursor ABI.accDupOffset
-    let signer ←
-      if marker == ABI.nonDupMarker then pure cursor
-      else skipEntries first marker.toUInt64
-    copyKey slot (AccountView.keyPtr signer)
-    copySigners first (← nextEntry cursor) (slot + ABI.pubkeySize) (count - 1)
+    copyKey slot (AccountView.keyPtr (← loadU64 cursor 0))
+    copySigners (cursor + 8) (slot + ABI.pubkeySize) (count - 1)
 termination_by count.toNat
 decreasing_by exact UInt64.toNat_pred_lt h
 
-/-- `skipped` accounts precede the signers; the caller has checked there are that
-    many, and that the data holds `m`. -/
-@[inline] def process (input : Ptr) (ix : Ptr) (rent : RentSource) (skipped : UInt64) :
-    SolanaM Unit := do
-  let multisig := Input.firstAccount input
+/-- The signers are the `count` accounts whose addresses are listed from `signers`
+    on. The caller has checked that the data holds `m`. -/
+@[inline] def process (multisig : AccountView) (ix : Ptr) (rent : RentSource)
+    (signers : Ptr) (count : UInt64) : SolanaM Unit := do
   let dataLen ← AccountView.dataLen multisig
   let minimum ← rentExemptMinimum dataLen rent
   SolanaM.require (dataLen == Multisig.size) Err.invalidAccountData
@@ -45,15 +39,13 @@ decreasing_by exact UInt64.toNat_pred_lt h
     SolanaM.fail TokenError.alreadyInUse
   SolanaM.require ((← AccountView.lamports multisig) >= minimum) TokenError.notRentExempt
   let required ← loadU8 ix 9
-  let count := (← Input.numAccounts input) - skipped
   SolanaM.require (1 <= count && count <= Multisig.maxSigners)
     TokenError.invalidNumberOfProvidedSigners
   SolanaM.require (1 <= required && required.toUInt64 <= Multisig.maxSigners)
     TokenError.invalidNumberOfRequiredSigners
   storeU8 (fieldPtr multisig Multisig.required) 0 required
   storeU8 (fieldPtr multisig Multisig.count) 0 count.toUInt8
-  let cursor ← skipEntries multisig skipped
-  copySigners multisig cursor (fieldPtr multisig Multisig.signers) count
+  copySigners signers (fieldPtr multisig Multisig.signers) count
   storeU8 (fieldPtr multisig Multisig.isInitialized) 0 1
 
 end LeanToken.InitializeMultisig

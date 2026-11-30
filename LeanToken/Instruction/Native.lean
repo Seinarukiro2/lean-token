@@ -31,8 +31,9 @@ open Layout
 abbrev discriminator : UInt8 := 17
 
 /-- Set a wrapped-SOL account's balance to its lamports above the rent reserve. -/
-@[inline] def process (account : AccountView) (ix : Ptr) (rent : RentSource) : SolanaM Unit := do
-  requireOwnedByProgram account ix
+@[inline] def process (account : AccountView) (programId : Ptr) (rent : RentSource) :
+    SolanaM Unit := do
+  requireOwnedByProgram account programId
   let minimum ← rentExemptMinimum (← AccountView.dataLen account) rent
   requireWrapped account
   let lamports ← AccountView.lamports account
@@ -53,6 +54,8 @@ structure Context where
   destination : AccountView
   authority   : AccountView
   ix          : Ptr
+  /-- Yields the address of the executing program's id. -/
+  programId   : SolanaM Ptr
   /-- The outcome of `Authority.verdict` if already known; `none` if the authority
       is not `Multisig`-sized and its signature is still to be checked. -/
   verdict     : Option UInt64
@@ -79,7 +82,7 @@ structure Context where
     SolanaM.require (balance >= amount) TokenError.insufficientFunds
   Authority.requireSpend src ctx.authority ctx.verdict amount (consume := true)
   if amount == 0 then
-    requireOwnedByProgram src ctx.ix
+    requireOwnedByProgram src (← ctx.programId)
   else
     storeU64 (fieldPtr src TokenAccount.amount) 0 (balance - amount)
     if src != dst then

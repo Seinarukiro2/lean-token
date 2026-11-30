@@ -33,10 +33,11 @@ abbrev Data.minLength : UInt64 := 33
     SolanaM.require (state <= AccountState.frozen) Err.invalidAccountData
     SolanaM.fail TokenError.alreadyInUse
 
-/-- `owner` is the address of the new owner's key; `ix`, of the instruction-data
-    length. The caller has checked the data length and the number of accounts. -/
-@[inline] def process (account mint : AccountView) (owner ix : Ptr) (rent : RentSource) :
-    SolanaM Unit := do
+/-- `owner` is the address of the new owner's key; `programId` yields that of the
+    executing program's id. The caller has checked the data length and the number
+    of accounts. -/
+@[inline] def process (account mint : AccountView) (owner : Ptr) (programId : SolanaM Ptr)
+    (rent : RentSource) : SolanaM Unit := do
   let dataLen ← AccountView.dataLen account
   let minimum ← rentExemptMinimum dataLen rent
   requireUninitialized account dataLen
@@ -50,9 +51,8 @@ abbrev Data.minLength : UInt64 := 33
     storeU64 (fieldPtr account TokenAccount.nativeReserve) 0 minimum
     storeU64 (fieldPtr account TokenAccount.amount) 0 (lamports - minimum)
   else
-    requireOwnedByProgram mint ix
-    SolanaM.require ((← AccountView.dataLen mint) == Mint.size) TokenError.invalidMint
-    SolanaM.require ((← loadU8 (fieldPtr mint Mint.isInitialized) 0) == 1) TokenError.invalidMint
+    requireOwnedByProgram mint (← programId)
+    requireValidMint mint
   storeU8 (fieldPtr account TokenAccount.state) 0 AccountState.initialized
   copyKey (fieldPtr account TokenAccount.mint) mintKey
   copyKey (fieldPtr account TokenAccount.owner) owner

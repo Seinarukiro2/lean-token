@@ -27,10 +27,11 @@ structure Context where
   /-- The outcome of `Authority.verdict` if already known; `none` if the authority
       is not `Multisig`-sized and its signature is still to be checked. -/
   verdict     : Option UInt64
-  /-- Yields the address of the instruction-data length, which the data and the
-      program id follow. A computation rather than an address: only uncommon paths
-      need it, and the common one should not pay to have it at hand. -/
-  ix          : SolanaM Ptr
+  /-- Yields the address of the executing program's id. A computation rather than
+      an address: only uncommon paths need it, and the common one should not pay to
+      have it at hand. With `none`, the caller sees to the one thing it is for: that
+      the program owns the accounts of a transfer that writes nothing. -/
+  programId   : Option (SolanaM Ptr)
   amount      : UInt64
 
 /-- What the builder of a `Context` has already established. -/
@@ -46,6 +47,10 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
     that address if the authority holds no data. -/
 @[inline] def ixBehind (authority : AccountView) (base : Ptr) : SolanaM Ptr :=
   return base + (((← AccountView.dataLen authority) + 7) &&& ABI.align8Mask)
+
+/-- The address of the program id behind the instruction data that `ixBehind` finds. -/
+@[inline] def programIdBehind (authority : AccountView) (base : Ptr) : SolanaM Ptr := do
+  programIdAfter (← ixBehind authority base)
 
 /-- Read the instruction data behind an authority holding `authorityLen` bytes with
     `read`, given the address of the data length. `base` is that address if the
@@ -81,7 +86,8 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
     parseData base (← AccountView.dataLen authority) discriminator 9 (loadU64 · 9)
     | return none
   return some {
-    source, destination, authority, amount, ix := ixBehind authority base, verdict := some 0 }
+    source, destination, authority, amount, verdict := some 0,
+    programId := some (programIdBehind authority base) }
 
 /-- Given exactly four accounts: they are laid out as source, mint, destination and
     a non-duplicate authority that signed and is not `Multisig`-sized, and the data
@@ -106,7 +112,8 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU64 ix 0) < 10 then return none
   if (← loadU8 ix 8) != checkedDiscriminator then return none
   return some ({
-    source, destination, authority, amount := ← loadU64 ix 9, ix := pure ix, verdict := some 0 },
+    source, destination, authority, amount := ← loadU64 ix 9, verdict := some 0,
+    programId := some (programIdAfter ix) },
     { mint, decimals := ← loadU8 ix 17 })
 
 /-- The authority at `authority` and the instruction data after it, when that
@@ -132,7 +139,8 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 input TransferFrame.destination) != 0 then return none
   let some ix ← parseTail authority discriminator 9 | return none
   return some {
-    source, destination := source, authority, ix := pure ix, amount := ← loadU64 ix 9,
+    source, destination := source, authority, programId := some (programIdAfter ix),
+    amount := ← loadU64 ix 9,
     verdict := some 0 }
 
 /-- The same for `TransferChecked`: source, mint, the source again, authority. -/
@@ -146,7 +154,8 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   if (← loadU8 input TransferCheckedFrame.destination) != 0 then return none
   let some ix ← parseTail authority checkedDiscriminator 10 | return none
   return some ({
-    source, destination := source, authority, ix := pure ix, amount := ← loadU64 ix 9,
+    source, destination := source, authority, programId := some (programIdAfter ix),
+    amount := ← loadU64 ix 9,
     verdict := some 0 },
     { mint, decimals := ← loadU8 ix 17 })
 
@@ -194,7 +203,7 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
   Authority.requireSpend src ctx.authority ctx.verdict ctx.amount
     (consume := !known.selfTransfer)
   if known.selfTransfer then
-    requireOwnedByProgram src (← ctx.ix)
+    if let some programId := ctx.programId then requireOwnedByProgram src (← programId)
   else
     let dstAmount ← loadU64 (fieldPtr dst TokenAccount.amount) 0
     let dstAmount' := dstAmount + ctx.amount
@@ -202,12 +211,16 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
       -- The balance did not grow: the amount is zero, or the sum wrapped around.
       -- One comparison on the common path covers both.
       SolanaM.require (ctx.amount == 0) Err.arithmeticOverflow
-      let ix ← ctx.ix
-      requireOwnedByProgram src ix
-      requireOwnedByProgram dst ix
+      if let some programId := ctx.programId then
+        let programId ← programId
+        requireOwnedByProgram src programId
+        requireOwnedByProgram dst programId
     else
       storeU64 (fieldPtr src TokenAccount.amount) 0 (srcAmount - ctx.amount)
       storeU64 (fieldPtr dst TokenAccount.amount) 0 dstAmount'
-      if srcWord == nativeStateWord then moveLamports ctx
+      -- The frame instances keep the state word at hand. The general one is short
+      -- of registers and reads it again.
+      let word ← if known.sized then pure srcWord else loadStateWord src true
+      if word == nativeStateWord then moveLamports ctx
 
 end LeanToken.Transfer

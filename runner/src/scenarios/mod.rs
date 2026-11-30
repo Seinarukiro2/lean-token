@@ -1,10 +1,12 @@
 mod approve;
+mod batch;
 mod burn;
 mod close_account;
 mod initialize_account;
 mod initialize_mint;
 mod initialize_multisig;
 mod native;
+mod query;
 mod mint_to;
 mod set_authority;
 mod toggle_state;
@@ -243,7 +245,8 @@ impl Fixture {
     }
 }
 
-pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
+/// Every instruction but `Batch`.
+fn single() -> Vec<(&'static str, Vec<Scenario>)> {
     vec![
         ("Transfer", transfer::all()),
         ("TransferChecked", transfer_checked::all()),
@@ -264,5 +267,15 @@ pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
         ("SyncNative", native::sync_native()),
         ("UnwrapLamports", native::unwrap_lamports()),
         ("WithdrawExcessLamports", native::withdraw_excess_lamports()),
+        ("GetAccountDataSize", query::get_account_data_size()),
+        ("AmountToUiAmount", query::amount_to_ui_amount()),
+        ("UiAmountToAmount", query::ui_amount_to_amount()),
     ]
+}
+
+pub fn all() -> Vec<(&'static str, Vec<Scenario>)> {
+    let mut groups = single();
+    groups.push(("Batch", batch::all()));
+    groups.push(("Batch of one", batch::wrapped(single())));
+    groups
 }

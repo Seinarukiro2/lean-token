@@ -22,7 +22,10 @@ structure Context where
   /-- The outcome of `Authority.verdict` if already known; `none` if the authority
       is not `Multisig`-sized and its signature is still to be checked. -/
   verdict   : Option UInt64
-  ix        : Ptr
+  /-- Yields the address of the executing program's id. With `none`, the caller
+      sees to the one thing it is for: that the program owns the accounts when
+      nothing is burned. -/
+  programId : Option (SolanaM Ptr)
   amount    : UInt64
 
 @[inline] def process (ctx : Context) (decimals : Option UInt8 := none) : SolanaM Unit := do
@@ -53,8 +56,10 @@ structure Context where
     -- The supply did not shrink: the amount is zero, or it exceeds the supply and
     -- the difference wrapped around. One comparison on the common path covers both.
     SolanaM.require (ctx.amount == 0) TokenError.overflow
-    requireOwnedByProgram src ctx.ix
-    requireOwnedByProgram mint ctx.ix
+    if let some programId := ctx.programId then
+      let programId ← programId
+      requireOwnedByProgram src programId
+      requireOwnedByProgram mint programId
   else
     storeU64 (fieldPtr src TokenAccount.amount) 0 (srcAmount - ctx.amount)
     storeU64 (fieldPtr mint Mint.supply) 0 supply'

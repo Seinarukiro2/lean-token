@@ -68,19 +68,14 @@ theorem UInt64.toNat_pred_lt {n : UInt64} (h : ¬ n = 0) : (n - 1).toNat < n.toN
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)), h1]
   omega
 
-/-- The serialized entry after `entry`; a duplicate entry is a bare 8-byte marker. -/
-@[inline] def nextEntry (entry : Ptr) : SolanaM Ptr := do
-  if (← loadU8 entry ABI.accDupOffset) == ABI.nonDupMarker then
-    return entry + Layout.accountStride (← AccountView.dataLen entry)
-  else
-    return entry + 8
+theorem UInt64.sub_add_eq (a b c : UInt64) : a - (b + c) = a - b - c := by
+  rw [UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.sub_eq_add_neg, UInt64.neg_add,
+    UInt64.add_assoc, UInt64.sub_eq_add_neg (-b) c]
 
-def skipEntries (entry : Ptr) (count : UInt64) : SolanaM Ptr := do
-  if h : count = 0 then
-    return entry
-  else
-    skipEntries (← nextEntry entry) (count - 1)
-termination_by count.toNat
-decreasing_by exact UInt64.toNat_pred_lt h
+theorem UInt64.toNat_sub_lt {n k : UInt64} (hk : 0 < k.toNat) (h : ¬ n < k) :
+    (n - k).toNat < n.toNat := by
+  have hle : k.toNat ≤ n.toNat := Nat.le_of_not_lt fun hlt => h (UInt64.lt_iff_toNat_lt.mpr hlt)
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hle)]
+  omega
 
 end LeanToken
