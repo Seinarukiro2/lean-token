@@ -1,0 +1,48 @@
+import LeanToken.Layout
+
+open LeanSVM
+
+namespace LeanToken
+
+/- `TokenError` codes, numbered as in `spl-token`. -/
+namespace TokenError
+  abbrev insufficientFunds  : UInt64 := 1
+  abbrev mintMismatch       : UInt64 := 3
+  abbrev ownerMismatch      : UInt64 := 4
+  abbrev invalidInstruction : UInt64 := 12
+  abbrev accountFrozen      : UInt64 := 17
+end TokenError
+
+@[inline] def fieldPtr (acc : AccountView) (field : UInt64) : Ptr :=
+  acc + (ABI.accDataOffset + field)
+
+@[inline] def keyEq (a b : Ptr) : SolanaM Bool := do
+  if (← loadU64 a 0)  != (← loadU64 b 0)  then return false
+  if (← loadU64 a 8)  != (← loadU64 b 8)  then return false
+  if (← loadU64 a 16) != (← loadU64 b 16) then return false
+  return (← loadU64 a 24) == (← loadU64 b 24)
+
+theorem UInt64.toNat_pred_lt {n : UInt64} (h : ¬ n = 0) : (n - 1).toNat < n.toNat := by
+  have hpos : 0 < n.toNat := by
+    have : n.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by rw [hz]; rfl))
+    omega
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by rw [h1]; omega)), h1]
+  omega
+
+/-- The serialized entry after `entry`; a duplicate entry is a bare 8-byte marker. -/
+@[inline] def nextEntry (entry : Ptr) : SolanaM Ptr := do
+  if (← loadU8 entry ABI.accDupOffset) == ABI.nonDupMarker then
+    return entry + Layout.accountStride (← AccountView.dataLen entry)
+  else
+    return entry + 8
+
+def skipEntries (entry : Ptr) (count : UInt64) : SolanaM Ptr := do
+  if h : count = 0 then
+    return entry
+  else
+    skipEntries (← nextEntry entry) (count - 1)
+termination_by count.toNat
+decreasing_by exact UInt64.toNat_pred_lt h
+
+end LeanToken

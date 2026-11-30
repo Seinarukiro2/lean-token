@@ -1,0 +1,13 @@
+name = "lean-token"
+version = "0.1.0"
+defaultTargets = ["LeanToken"]
+
+# The Lean 4 -> sBPF v3 compiler and the `SvmState` verification model.
+# Pinned to an exact commit: both the emitted bytecode and every proof depend on it.
+[[require]]
+name = "lean-svm"
+git = "https://github.com/aeyakovenko/lean-svm"
+rev = "1f8b0572a391a258e5c419b3c0f0830b5006d39e"
+
+[[lean_lib]]
+name = "LeanToken"
