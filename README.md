@@ -103,24 +103,37 @@ on top of upstream.
 
 ## What is proved
 
-[`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean) proves, about
-the program's entrypoint:
+Two files prove what the program's entrypoint does with a `Transfer` in its usual
+shape: three accounts, the source and the destination distinct token accounts,
+and an authority that signed and is not a multisig (`Spec.FrameOk`).
 
-- **`entrypoint_plain`**: a plain transfer succeeds, moves `amount` from the source
-  balance to the destination balance, and changes nothing else. The theorem states
-  the resulting machine state exactly.
-- **`entrypoint_plain_conserves`**: a plain transfer preserves the sum of the two
-  balances as natural numbers.
-- **`parseFrame_eq`**: recognizing the usual `Transfer` shape never writes, never
-  fails, and succeeds exactly when `Spec.FrameOk` holds.
+[`LeanToken/Proofs/TransferOutcome.lean`](LeanToken/Proofs/TransferOutcome.lean):
 
-A *plain* transfer (`Spec.Plain`) is three accounts carrying a non-zero, covered
-amount between two initialized token accounts of the same mint, signed by the
-source's owner, with no delegate acting and no wrapped SOL.
+- **`entrypoint_refused`**: a transfer that `Spec.refusal` refuses fails with exactly
+  that error and writes nothing. `Spec.refusal` gives the first of these, in the
+  order `spl-token` reports them: the source or the destination is not an
+  initialized token account, or is frozen; the source holds less than the amount;
+  the mints differ; the authority is the delegate and its allowance is too small;
+  the authority is neither the delegate nor the owner.
+- **`entrypoint_by_owner`**: what a transfer does when the owner of the source
+  signed it, the tokens are not wrapped SOL and the amount is not zero. It is
+  refused as above; or it fails with an overflow, writing nothing, because the
+  destination balance would wrap around; or it moves the amount and changes
+  nothing else. The theorem states the outcome and the resulting machine state
+  exactly, for every such input.
 
-Nothing else is proved yet: not the other twenty-seven instructions, and not delegated,
-wrapped-SOL, multisig, self- or zero-amount transfers, or rejected ones. Those are
-covered by the differential scenarios only.
+[`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean):
+
+- **`entrypoint_plain_conserves`**: a transfer that succeeds that way preserves the
+  sum of the two balances as natural numbers.
+- **`parseFrame_eq`**: recognizing the usual shape never writes, never fails, and
+  succeeds exactly when `Spec.FrameOk` holds.
+
+Nothing else is proved yet: not the other twenty-seven instructions, and for
+`Transfer` not what happens after the checks above when the delegate spends, the
+tokens are wrapped SOL or the amount is zero, nor any other shape of input: a
+transfer to the source itself, a multisig, an unsigned authority, extra accounts.
+Those are covered by the differential scenarios only.
 
 ### Assumptions
 
@@ -128,9 +141,9 @@ covered by the differential scenarios only.
   That `lean-svm` compiles them faithfully to sBPF is assumed, not proved here.
 - The Solana runtime rejects writes to accounts the program does not own.
   The program relies on this exactly as `p-token` does.
-- `entrypoint_plain` depends on Lean's three standard axioms only.
-  `entrypoint_plain_conserves` also inherits the `bv_decide` axioms of `lean-svm`'s
-  memory lemmas, which trust Lean's compiled SAT-certificate checker.
+- `entrypoint_refused` and `entrypoint_by_owner` depend on Lean's three standard
+  axioms only. `entrypoint_plain_conserves` also inherits the `bv_decide` axioms of
+  `lean-svm`'s memory lemmas, which trust Lean's compiled SAT-certificate checker.
 
 ## Layout
 
@@ -143,7 +156,7 @@ covered by the differential scenarios only.
 | [`LeanToken/Instruction/`](LeanToken/Instruction) | The instructions, a file for each or for a few akin |
 | [`LeanToken/Dispatch.lean`](LeanToken/Dispatch.lean) | The general instance of every instruction, and `Batch` |
 | [`LeanToken/Program.lean`](LeanToken/Program.lean) | The entrypoint and the common shapes it runs inline |
-| [`LeanToken/Proofs/Transfer.lean`](LeanToken/Proofs/Transfer.lean) | Specification and proofs |
+| [`LeanToken/Proofs/`](LeanToken/Proofs) | Specifications and proofs |
 | [`runner/`](runner) | LiteSVM differential test and CU benchmark against `p-token` |
 
 ## Build and check
