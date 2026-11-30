@@ -1,0 +1,59 @@
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Proofs, build and differential test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      # The Lean toolchain, the compiler it builds and every checked proof. The
+      # key changes with the toolchain and with the pinned `lean-svm` commit.
+      - name: Cache Lean
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            .lake
+          key: lean-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}
+
+      - name: Cache Rust
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            runner/target
+          key: rust-${{ runner.os }}-${{ hashFiles('runner/rust-toolchain.toml', 'runner/Cargo.lock') }}
+
+      # Checks every proof, compiles the program to sBPF and runs each scenario
+      # against the `p-token` binary. `rustup` installs the toolchain pinned in
+      # `runner/rust-toolchain.toml` on first use.
+      - name: Check
+        run: ./scripts/check.sh
+
+      - name: Upload the program
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean_token.so
+          path: build/lean_token.so
+          if-no-files-found: error
