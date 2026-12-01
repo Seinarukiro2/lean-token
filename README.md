@@ -215,11 +215,31 @@ an error for it.
   say when the verdict is one: for an ordinary account that did not sign, and for
   a multisig short of signers among the accounts that follow it.
 
+- `tabulate_fills` ([`Table.lean`](LeanToken/Proofs/Table.lean)): the table the
+  general path builds on the stack holds the accounts of the input, each
+  duplicate resolved to the account it names, and nothing outside the table is
+  written. `processGeneral_refused` follows: on any input of up to 255 accounts,
+  the general path refuses an instruction whose authority is an ordinary account
+  that did not sign, having written nothing outside that table.
+- `processGeneral_batch_refused`: the same for the first instruction of a `Batch`,
+  which also writes the eight bytes that frame that instruction's data.
+  `Batch.run_first_refused` is the step of the loop it rests on.
+- `entrypoint_three_unsigned` ([`Frame.lean`](LeanToken/Proofs/Frame.lean)): from the
+  entrypoint itself, on three distinct accounts whose third did not sign, every
+  instruction whose authority is that third account is refused, by the inline path
+  or the general one, having written nothing outside a table on the stack.
+
+These theorems assume the input as the runtime lays it out: the stack below it, a
+duplicate entry naming an earlier account, and, for a `Batch`, the accounts an
+instruction reads lying before the data of the batch. They use `bv_decide` for the
+arithmetic of addresses.
+
 The proofs show that everything such an instruction does before it asks for the
 approval only reads, and that the two loops which tally a multisig's signers keep
-a true count. What is not proved: that the table of accounts the entrypoint builds
-on its general path holds the accounts of the input, and that a `Batch` hands each
-of its instructions its own run of them; and the other direction for a multisig,
+a true count. What is not proved: the entrypoint on other shapes of input than
+three accounts, which reach the general path by other ways; an instruction after
+the first in a `Batch`, whose state the instructions before it may have changed;
+a multisig authority on the general path; and the other direction for a multisig,
 that enough signers are always enough.
 
 Where a delegate pays, the outcome describes the state after its payment by what
