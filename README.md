@@ -201,10 +201,17 @@ an error for it.
   ([`Unsigned.lean`](LeanToken/Proofs/Unsigned.lean)): the entrypoint refuses these
   two on three accounts whose authority did not sign, having written nothing.
 
+- `verdict_multisig` ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig
+  approves only if enough of its registered keys signed. When its verdict is `0`
+  there are at least as many distinct registered keys as it requires, each the key
+  of an account that was passed and signed. `unapproved_of_few` is the converse
+  the theorems above need: short of that, the multisig has not approved.
+
 The proofs show that everything such an instruction does before it asks for the
-approval only reads. What is not proved: that a multisig short of signers gets an
-error for a verdict, and that the entrypoint, on its general path, hands an
-instruction the verdict of its own authority.
+approval only reads, and that the two loops which tally a multisig's signers keep
+a true count. What is not proved: that the entrypoint, on its general path, hands
+an instruction the verdict of its own authority; and the other direction for a
+multisig, that enough signers are always enough.
 
 Where a delegate pays, the outcome describes the state after its payment by what
 the instruction then reads from it. That this payment leaves balances, supply and
@@ -221,8 +228,9 @@ input: an account in two roles, a multisig, an unsigned authority, extra account
   That `lean-svm` compiles them faithfully to sBPF is assumed, not proved here.
 - The Solana runtime rejects writes to accounts the program does not own.
   The program relies on this exactly as `p-token` does.
-- Every `entrypoint_usual` and `entrypoint_refused` depends on Lean's three standard
-  axioms only. The three theorems about natural numbers also inherit the
+- Every `entrypoint_usual`, `entrypoint_refused` and `process_unapproved` depends on
+  Lean's three standard axioms only. `verdict_multisig` also uses `bv_decide`, for
+  the arithmetic of the word it tallies signers in. The three theorems about natural numbers also inherit the
   `bv_decide` axioms, their own and those of `lean-svm`'s memory lemmas, which trust
   Lean's compiled SAT-certificate checker.
 
