@@ -10,3 +10,4 @@ import LeanToken.Proofs.CloseAccount
 import LeanToken.Proofs.Revoke
 import LeanToken.Proofs.SetAuthority
 import LeanToken.Proofs.TransferChecked
+import LeanToken.Proofs.Unsigned

@@ -181,6 +181,31 @@ Together `entrypoint_usual_mints` and `entrypoint_usual_burns` say that on these
 paths the supply moves by exactly what the balance does: the gap between a mint's
 supply and its tokens stays what it was.
 
+### No approval, no write
+
+The theorems above are about an authority that signed.
+[`Unapproved.lean`](LeanToken/Proofs/Unapproved.lean) proves the converse for nine
+instructions, with no condition on where the accounts are or what they hold: if the
+authority has not approved, the instruction is refused, in the very state it began
+in. Not approved means that it did not sign, or that `Authority.verdict` returned
+an error for it.
+
+- `process_unapproved` for `Transfer`, `MintTo`, `Burn`, `Approve`, `Revoke`,
+  `SetAuthority`, `FreezeAccount` and `ThawAccount`, `CloseAccount` and
+  `UnwrapLamports`, their checked forms included. For `Burn` and `CloseAccount` the
+  account must not be ownerless: one that is can be burned from and closed by
+  anybody.
+- `verdict_of_account`: an authority that is not a multisig has approved exactly if
+  it signed.
+- `entrypoint_unsigned_burn`, `entrypoint_unsigned_close`
+  ([`Unsigned.lean`](LeanToken/Proofs/Unsigned.lean)): the entrypoint refuses these
+  two on three accounts whose authority did not sign, having written nothing.
+
+The proofs show that everything such an instruction does before it asks for the
+approval only reads. What is not proved: that a multisig short of signers gets an
+error for a verdict, and that the entrypoint, on its general path, hands an
+instruction the verdict of its own authority.
+
 Where a delegate pays, the outcome describes the state after its payment by what
 the instruction then reads from it. That this payment leaves balances, supply and
 lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
