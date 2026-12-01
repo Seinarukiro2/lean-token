@@ -14,3 +14,4 @@ import LeanToken.Proofs.Unsigned
 import LeanToken.Proofs.Multisig
 import LeanToken.Proofs.General
 import LeanToken.Proofs.Table
+import LeanToken.Proofs.Entry

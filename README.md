@@ -224,10 +224,14 @@ an error for it.
 - `processGeneral_batch_refused`: the same for the first instruction of a `Batch`,
   which also writes the eight bytes that frame that instruction's data.
   `Batch.run_first_refused` is the step of the loop it rests on.
-- `entrypoint_three_unsigned` ([`Frame.lean`](LeanToken/Proofs/Frame.lean)): from the
-  entrypoint itself, on three distinct accounts whose third did not sign, every
-  instruction whose authority is that third account is refused, by the inline path
-  or the general one, having written nothing outside a table on the stack.
+- **`entrypoint_unsigned`** ([`Entry.lean`](LeanToken/Proofs/Entry.lean)): from the
+  entrypoint itself, on any input of up to 255 accounts, an instruction whose
+  authority is an ordinary account that did not sign is refused, having written
+  nothing outside the stack. This holds for every instruction that has an authority
+  and every shape of its accounts: two, three, four or more, duplicates included.
+  Every inline path the entrypoint takes for a common shape is shown to need the
+  authority's signature, so such an input falls through them all to the general
+  path.
 
 These theorems assume the input as the runtime lays it out: the stack below it, a
 duplicate entry naming an earlier account, and, for a `Batch`, the accounts an
@@ -236,11 +240,10 @@ arithmetic of addresses.
 
 The proofs show that everything such an instruction does before it asks for the
 approval only reads, and that the two loops which tally a multisig's signers keep
-a true count. What is not proved: the entrypoint on other shapes of input than
-three accounts, which reach the general path by other ways; an instruction after
-the first in a `Batch`, whose state the instructions before it may have changed;
-a multisig authority on the general path; and the other direction for a multisig,
-that enough signers are always enough.
+a true count. What is not proved: `Batch` from the entrypoint, and an instruction
+after the first in a `Batch`, whose state the instructions before it may have
+changed; a multisig authority from the entrypoint; and the other direction for a
+multisig, that enough signers are always enough.
 
 Where a delegate pays, the outcome describes the state after its payment by what
 the instruction then reads from it. That this payment leaves balances, supply and
