@@ -115,6 +115,12 @@ shape:
 - **`entrypoint_batch_unapproved`**: in a `Batch`, an instruction whose authority has
   not approved, in the state the instructions before it left, fails the whole
   batch.
+- **`entrypoint_multisig`**: on any input whose instruction's authority is a
+  multisig the program owns, with enough of its signers among the accounts after
+  it and none of them there unsigned, the entrypoint serves the request from a table
+  of the input's accounts and the verdict on the authority is `0`, what an
+  authority that signed gets. No inline path takes a multisig, so this holds for
+  every shape of input.
 - `verdict_multisig` and `verdict_enough`
   ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
   at least as many distinct registered keys as it requires belong to accounts that
@@ -122,7 +128,9 @@ shape:
   of its keys was passed unsigned.
 
 **Not proved.** The outcome of the other fifteen instructions and of the unusual
-shapes (multisig, extra accounts, an account in two roles, `Batch`). These are
+shapes (extra accounts, an account in two roles, `Batch`). For a multisig, that it
+counts as a signature is proved; the outcome of each instruction on the general path
+it then takes is not. These are
 covered by the differential scenarios only.
 
 **Assumptions.**

@@ -252,7 +252,8 @@ theorem stride_split (a len : UInt64) :
 theorem not_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
     (hser : Serialized s input 3 hi)
     (hT : s.readU8 (entryAt s input 3 + 8) = Transfer.discriminator →
-      s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) = 0) :
+      s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 2 + ABI.accDataLenOffset) = Multisig.size) :
     ¬ Transfer.Spec.FrameOk input s := by
   intro hf
   obtain ⟨hsrc, hdst, hdstlen, hauth, hms, _, hdisc⟩ := hf
@@ -275,17 +276,20 @@ theorem not_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
     show input + 0x5218 + 0x2860 + _ = input + 0x7a78 + _
     generalize ((s.readU64 (input + 0x5218 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) = x
     bv_decide
-  have hun := hT (by rw [he3]; exact hdisc)
-  rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
-    he2, hsig2] at hun
-  exact absurd hun (by decide)
+  rcases hT (by rw [he3]; exact hdisc) with hun | hmul
+  · rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
+      he2, hsig2] at hun
+    exact absurd hun (by decide)
+  · rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
+      he2] at hmul
+    exact hms hmul
 
 theorem UnsignedInput.not_frame {s : SvmState} {input : Ptr} {index : UInt64}
     (h : UnsignedInput s input 3 index) : ¬ Transfer.Spec.FrameOk input s :=
   not_frame_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.discriminator = some 2 by decide] at hidx
-    cases hidx; exact h.unsigned
+    cases hidx; exact Or.inl h.unsigned
 
 /-- `parseThree` finds nothing unless the last two of three accounts are not
     duplicates, the third is not a multisig and its header says it signed or not. -/
@@ -399,12 +403,14 @@ theorem processThreeUnsigned_refused (input : Ptr) (s : SvmState) (index : UInt6
 theorem selfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
     (hser : Serialized s input 3 hi)
     (hT : s.readU8 (entryAt s input 3 + 8) = Transfer.discriminator →
-      s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) = 0) :
+      s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 2 + ABI.accDataLenOffset) = Multisig.size) :
     Transfer.parseSelfFrame input s = .ok none s := by
   -- What the frame would need, and why the input cannot have it.
   have himpossible (hsrc : s.readU64 (input + 8 + ABI.accDataLenOffset) = TokenAccount.size)
       (hdst : s.readU8 (input + 0x2910) = 0)
       (hauth : s.readU16 (input + 0x2918) = signedNonDupHeader)
+      (hnms : s.readU64 (input + 0x2918 + ABI.accDataLenOffset) ≠ Multisig.size)
       (hdisc : s.readU8 (input + 0x2918 + accountStride 0 +
         ((s.readU64 (input + 0x2918 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) + 8) =
         Transfer.discriminator) : False := by
@@ -418,10 +424,13 @@ theorem selfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
     have he3 : entryAt s input 3 = input + 0x2918 + accountStride 0 +
         ((s.readU64 (input + 0x2918 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) := by
       rw [entryAt_succ, he2]; simp only [hnd2, ↓reduceIte]; rw [stride_split]
-    have hun := hT (by rw [he3]; exact hdisc)
-    rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
-      he2, hsig2] at hun
-    exact absurd hun (by decide)
+    rcases hT (by rw [he3]; exact hdisc) with hun | hmul
+    · rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
+        he2, hsig2] at hun
+      exact absurd hun (by decide)
+    · rw [accountOf_nondup _ _ _ (by rw [he2]; exact hnd2),
+        he2] at hmul
+      exact hnms hmul
   unfold Transfer.parseSelfFrame Transfer.parseTail
   simp only [TransferFrame.source, TransferFrame.destination, TransferFrame.selfAuthority]
   by_cases hsrc : s.readU64 (input + 8 + ABI.accDataLenOffset) = TokenAccount.size
@@ -435,12 +444,14 @@ theorem selfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
   rotate_left
   · simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
       loadU8, rawLoadU8, loadU16, rawLoadU16, ABI.accDupOffset, hsrc, hdst, hauth]
+  by_cases hms : s.readU64 (input + 0x2918 + ABI.accDataLenOffset) = Multisig.size
+  · simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
+      loadU8, rawLoadU8, loadU16, rawLoadU16, ABI.accDupOffset, hsrc, hdst, hauth, hms]
   by_cases hdisc : s.readU8 (input + 0x2918 + accountStride 0 +
       ((s.readU64 (input + 0x2918 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) + 8) =
       Transfer.discriminator
-  · exact (himpossible hsrc hdst hauth hdisc).elim
-  · by_cases hms : s.readU64 (input + 0x2918 + ABI.accDataLenOffset) = Multisig.size <;>
-    by_cases hshort : s.readU64 (input + 0x2918 + accountStride 0 +
+  · exact (himpossible hsrc hdst hauth hms hdisc).elim
+  · by_cases hshort : s.readU64 (input + 0x2918 + accountStride 0 +
         ((s.readU64 (input + 0x2918 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask)) < 9 <;>
     simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
       loadU8, rawLoadU8, loadU16, rawLoadU16, loadU64, ABI.accDupOffset, hsrc, hdst, hauth, hdisc,
@@ -451,7 +462,7 @@ theorem UnsignedInput.selfFrame_none {s : SvmState} {input : Ptr} {index : UInt6
   selfFrame_none_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.discriminator = some 2 by decide] at hidx
-    cases hidx; exact h.unsigned
+    cases hidx; exact Or.inl h.unsigned
 
 /-- On three accounts, the entrypoint refuses it. -/
 theorem entrypoint_unsigned_three {s : SvmState} {input : Ptr} {index : UInt64}
@@ -563,7 +574,8 @@ theorem entrypoint_unsigned_three {s : SvmState} {input : Ptr} {index : UInt64}
 theorem not_checked_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
     (hser : Serialized s input 4 hi)
     (hT : s.readU8 (entryAt s input 4 + 8) = Transfer.checkedDiscriminator →
-      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0) :
+      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 3 + ABI.accDataLenOffset) = Multisig.size) :
     ¬ Transfer.Spec.Checked.FrameOk input s := by
   intro hf
   obtain ⟨hsrc, hmint, hmintlen, hdst, hdstlen, hauth, hms, _, hdisc⟩ := hf
@@ -593,30 +605,35 @@ theorem not_checked_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
     show input + 0x7ad0 + 0x2860 + _ = input + 0xa330 + _
     generalize ((s.readU64 (input + 0x7ad0 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) = x
     bv_decide
-  have hun := hT (by rw [he4]; exact hdisc)
-  rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
-    he3, hsig3] at hun
-  exact absurd hun (by decide)
+  rcases hT (by rw [he4]; exact hdisc) with hun | hmul
+  · rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
+      he3, hsig3] at hun
+    exact absurd hun (by decide)
+  · rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
+      he3] at hmul
+    exact hms hmul
 
 theorem UnsignedInput.not_checked_frame {s : SvmState} {input : Ptr} {index : UInt64}
     (h : UnsignedInput s input 4 index) : ¬ Transfer.Spec.Checked.FrameOk input s :=
   not_checked_frame_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.checkedDiscriminator = some 3 by decide] at hidx
-    cases hidx; exact h.unsigned
+    cases hidx; exact Or.inl h.unsigned
 
 /-- A checked transfer to the source itself is run inline only once its authority
     signed. -/
 theorem checkedSelfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
     (hser : Serialized s input 4 hi)
     (hT : s.readU8 (entryAt s input 4 + 8) = Transfer.checkedDiscriminator →
-      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0) :
+      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 3 + ABI.accDataLenOffset) = Multisig.size) :
     Transfer.parseCheckedSelfFrame input s = .ok none s := by
   have himpossible (hsrc : s.readU64 (input + 8 + ABI.accDataLenOffset) = TokenAccount.size)
       (hmint : s.readU8 (input + 0x2910) = ABI.nonDupMarker)
       (hmintlen : s.readU64 (input + 0x2910 + ABI.accDataLenOffset) = Mint.size)
       (hdst : s.readU8 (input + 0x51c8) = 0)
       (hauth : s.readU16 (input + 0x51d0) = signedNonDupHeader)
+      (hnms : s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) ≠ Multisig.size)
       (hdisc : s.readU8 (input + 0x51d0 + accountStride 0 +
         ((s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) + 8) =
         Transfer.checkedDiscriminator) : False := by
@@ -634,10 +651,13 @@ theorem checkedSelfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
     have he4 : entryAt s input 4 = input + 0x51d0 + accountStride 0 +
         ((s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) := by
       rw [entryAt_succ, he3]; simp only [hnd3, ↓reduceIte]; rw [stride_split]
-    have hun := hT (by rw [he4]; exact hdisc)
-    rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
-      he3, hsig3] at hun
-    exact absurd hun (by decide)
+    rcases hT (by rw [he4]; exact hdisc) with hun | hmul
+    · rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
+        he3, hsig3] at hun
+      exact absurd hun (by decide)
+    · rw [accountOf_nondup _ _ _ (by rw [he3]; exact hnd3),
+        he3] at hmul
+      exact hnms hmul
   unfold Transfer.parseCheckedSelfFrame Transfer.parseTail
   simp only [TransferCheckedFrame.source, TransferCheckedFrame.mint,
     TransferCheckedFrame.destination, TransferCheckedFrame.selfAuthority]
@@ -660,12 +680,15 @@ theorem checkedSelfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
   rotate_left
   · simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
       loadU8, rawLoadU8, loadU16, rawLoadU16, ABI.accDupOffset, hsrc, hmint, hmintlen, hdst, hauth]
+  by_cases hms : s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) = Multisig.size
+  · simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
+      loadU8, rawLoadU8, loadU16, rawLoadU16, ABI.accDupOffset, hsrc, hmint, hmintlen,
+      hdst, hauth, hms]
   by_cases hdisc : s.readU8 (input + 0x51d0 + accountStride 0 +
       ((s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask) + 8) =
       Transfer.checkedDiscriminator
-  · exact (himpossible hsrc hmint hmintlen hdst hauth hdisc).elim
-  · by_cases hms : s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) = Multisig.size <;>
-    by_cases hshort : s.readU64 (input + 0x51d0 + accountStride 0 +
+  · exact (himpossible hsrc hmint hmintlen hdst hauth hms hdisc).elim
+  · by_cases hshort : s.readU64 (input + 0x51d0 + accountStride 0 +
         ((s.readU64 (input + 0x51d0 + ABI.accDataLenOffset) + 7) &&& ABI.align8Mask)) < 10 <;>
     simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
       loadU8, rawLoadU8, loadU16, rawLoadU16, loadU64, ABI.accDupOffset, hsrc, hmint, hmintlen,
@@ -676,7 +699,7 @@ theorem UnsignedInput.checkedSelfFrame_none {s : SvmState} {input : Ptr} {index 
   checkedSelfFrame_none_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.checkedDiscriminator = some 3 by decide] at hidx
-    cases hidx; exact h.unsigned
+    cases hidx; exact Or.inl h.unsigned
 
 theorem parseFour_eq (input : Ptr) (s : SvmState) :
     parseFour input s = .ok
@@ -699,7 +722,9 @@ theorem parseFour_eq (input : Ptr) (s : SvmState) :
     `InitializeAccount`. -/
 theorem processFour_table (input : Ptr) (s : SvmState) (p : Parsed) (hdr : UInt16)
     (hp : parseFour input s = .ok (some (p, hdr)) s)
-    (hinline : ¬ (hdr = signedNonDupHeader ∧ s.readU8 (p.ix + 8) = Approve.checkedDiscriminator))
+    (hinline : ¬ (hdr = signedNonDupHeader ∧
+      s.readU64 (p.rest + ABI.accDataLenOffset) ≠ Multisig.size ∧
+      s.readU8 (p.ix + 8) = Approve.checkedDiscriminator))
     (hinit : s.readU8 (p.ix + 8) ≠ InitializeAccount.discriminator) :
     processFour input s = dispatchParsed p s := by
   unfold processFour
@@ -713,7 +738,7 @@ theorem processFour_table (input : Ptr) (s : SvmState) (p : Parsed) (hdr : UInt1
   by_cases hl : s.readU64 p.ix ≥ 1 <;>
   by_cases hd : s.readU8 (p.ix + 8) = Approve.checkedDiscriminator
   all_goals first
-    | (exfalso; exact hinline ⟨hs, hd⟩)
+    | (exfalso; exact hinline ⟨hs, hm, hd⟩)
     | (simp +decide [hs, hm, hl, hd, hinit]; done)
 
 /-- On four accounts, the entrypoint refuses it. -/
@@ -806,7 +831,8 @@ theorem entrypoint_unsigned_four {s : SvmState} {input : Ptr} {index : UInt64}
     intro heq
     rw [heq, show authorityIndex InitializeAccount.discriminator = none by decide] at hindex
     cases hindex
-  rw [processFour_table input s _ _ (by rw [parseFour_eq]; simp [h2, h3, h4]) hinline hinit]
+  rw [processFour_table input s _ _ (by rw [parseFour_eq]; simp [h2, h3, h4])
+    (fun ⟨hs, _, hd⟩ => hinline ⟨hs, hd⟩) hinit]
   exact (dispatchParsed_refused _ s index hsp32 h.stack.2 hA0 hA1 hA2 hA3 hA4 hindex hin4 _
     (accountsAfter_above hser index) hcand (by rw [hslot]; exact h.unendorsed)
     (by show actsOnOwnerless (s.readU8 (Four.ix input s + 8)) → ¬ Ownerless (Four.first input) s
@@ -855,21 +881,24 @@ theorem entrypoint_unsigned {s : SvmState} {input : Ptr} {n : Nat} {index : UInt
 
 /-! ## A batch -/
 
-/-- An input as the runtime serializes it, of up to 255 accounts, whose instruction
-    is a `Batch`. -/
-structure BatchInput (s : SvmState) (input : Ptr) (n : Nat) : Prop where
+/-- An input as the runtime serializes it, of one to 255 accounts. -/
+structure Shaped (s : SvmState) (input : Ptr) (n : Nat) : Prop where
   stack      : 2040 ≤ s.stackSp ∧ s.stackSp ≤ 0xFFFFFFFFFFFF0000
   above      : Above s.stackSp input
   count      : (s.readU64 input).toNat = n
   nonempty   : 1 ≤ n
   small      : n ≤ 255
   serialized : Serialized s input n s.stackSp
+
+/-- Such an input whose instruction is a `Batch`. -/
+structure BatchInput (s : SvmState) (input : Ptr) (n : Nat) : Prop extends Shaped s input n where
   data       : 1 ≤ s.readU64 (entryAt s input n)
   batch      : s.readU8 (entryAt s input n + 8) = Batch.discriminator
 
-/-- The request a batch is served as and the state it is served in: a table of the
-    accounts of the input on the stack, and nothing written outside the stack. -/
-structure BatchTable (s : SvmState) (input : Ptr) (n : Nat) (r : Request) (t : SvmState) :
+/-- The request an input is served as by the general instances, and the state it is
+    served in: a table of the accounts of the input on the stack, and nothing written
+    outside the stack. -/
+structure Served (s : SvmState) (input : Ptr) (n : Nat) (r : Request) (t : SvmState) :
     Prop where
   spared    : Spared (s.stackSp - 2040) s.stackSp s t
   ix        : r.ix = entryAt s input n
@@ -958,20 +987,16 @@ theorem processOneUncommon_batch (input ix : Ptr) (s : SvmState)
     rawLoadU64, programIdAfter, UInt64.add_zero, h1, h2, h3, Bool.false_and,
     Bool.false_eq_true, ↓reduceIte]
 
-namespace BatchInput
+namespace Shaped
 
 variable {s : SvmState} {input : Ptr} {n : Nat}
 
-theorem numAccounts (h : BatchInput s input n) : s.readU64 input = UInt64.ofNat n := by
+theorem numAccounts (h : Shaped s input n) : s.readU64 input = UInt64.ofNat n := by
   rw [← h.count, UInt64.ofNat_toNat]
 
-theorem not_transfer (h : BatchInput s input n) (d : UInt8) (hd : d ≠ Batch.discriminator) :
-    s.readU8 (entryAt s input n + 8) ≠ d := by
-  rw [h.batch]; exact fun heq => hd heq.symm
-
 /-- The general path serves it from its table. -/
-theorem general (h : BatchInput s input n) :
-    ∃ r t, BatchTable s input n r t ∧ processGeneral input s = serve r t := by
+theorem general (h : Shaped s input n) :
+    ∃ r t, Served s input n r t ∧ processGeneral input s = serve r t := by
   obtain ⟨t, hspared, hslots, heq⟩ := processGeneral_serves input s n h.stack.1 h.stack.2
     h.above h.count ⟨h.nonempty, h.small⟩ h.serialized
   obtain ⟨hixlo, hixno⟩ := h.serialized.above n (Nat.le_refl n)
@@ -981,12 +1006,12 @@ theorem general (h : BatchInput s input n) :
   rw [readU64_spared hspared _ hixlo (by bv_decide)]
 
 /-- So does the table of three or four accounts already located. -/
-theorem parsed (h : BatchInput s input n) (p : Parsed) (hn : n = 3 ∨ n = 4)
+theorem parsed (h : Shaped s input n) (p : Parsed) (hn : n = 3 ∨ n = 4)
     (hix : p.ix = entryAt s input n)
     (hcount : (if p.rest == p.ix then 3 else 4 : UInt64) = UInt64.ofNat n)
     (h0 : p.first = accountOf s input 0) (h1 : p.second = accountOf s input 1)
     (h2 : p.third = accountOf s input 2) (h3 : n = 4 → p.rest = accountOf s input 3) :
-    ∃ r t, BatchTable s input n r t ∧ dispatchParsed p s = serve r t := by
+    ∃ r t, Served s input n r t ∧ dispatchParsed p s = serve r t := by
   have hsp32 : 32 ≤ s.stackSp := by have := h.stack.1; bv_decide
   have hsp := h.stack.1
   obtain ⟨t, hspared, r0, r1, r2, r3, heq⟩ := dispatchParsed_serves p s hsp32 h.stack.2
@@ -1006,6 +1031,27 @@ theorem parsed (h : BatchInput s input n) (p : Parsed) (hn : n = 3 ∨ n = 4)
     · rw [show slotAt (s.stackSp - 32) 3 = s.stackSp - 32 + 24 from rfl, r3, h3 (by omega)]
   · show p.ix + t.readU64 p.ix + 8 = _
     rw [hix, readU64_spared hspared _ hixlo (by bv_decide)]
+
+theorem many (h : Shaped s input n) (hn : 5 ≤ n) :
+    entrypoint input s = processGeneral input s := by
+  have hsmall := h.small
+  unfold entrypoint
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, h.numAccounts,
+    show (UInt64.ofNat n == 3) = false from ofNat_ne (k := 3) hsmall (by omega) (by omega),
+    show (UInt64.ofNat n == 4) = false from ofNat_ne (k := 4) hsmall (by omega) (by omega),
+    show (UInt64.ofNat n == 2) = false from ofNat_ne (k := 2) hsmall (by omega) (by omega),
+    show (UInt64.ofNat n == 1) = false from ofNat_ne (k := 1) hsmall (by omega) (by omega),
+    Bool.false_eq_true, ↓reduceIte]
+
+end Shaped
+
+namespace BatchInput
+
+variable {s : SvmState} {input : Ptr} {n : Nat}
+
+theorem not_transfer (h : BatchInput s input n) (d : UInt8) (hd : d ≠ Batch.discriminator) :
+    s.readU8 (entryAt s input n + 8) ≠ d := by
+  rw [h.batch]; exact fun heq => hd heq.symm
 
 theorem one (h : BatchInput s input 1) : entrypoint input s = processGeneral input s := by
   have h0 := entryAt_zero_nondup h.serialized (by omega)
@@ -1050,7 +1096,7 @@ theorem two (h : BatchInput s input 2) : entrypoint input s = processGeneral inp
   · simp only [hnd, ↓reduceIte]
 
 theorem three (h : BatchInput s input 3) :
-    ∃ r t, BatchTable s input 3 r t ∧ entrypoint input s = serve r t := by
+    ∃ r t, Served s input 3 r t ∧ entrypoint input s = serve r t := by
   have hnum := h.numAccounts
   have hser := h.serialized
   have h0 := entryAt_zero_nondup hser (by omega)
@@ -1111,7 +1157,7 @@ theorem three (h : BatchInput s input 3) :
     exact heq
 
 theorem four (h : BatchInput s input 4) :
-    ∃ r t, BatchTable s input 4 r t ∧ entrypoint input s = serve r t := by
+    ∃ r t, Served s input 4 r t ∧ entrypoint input s = serve r t := by
   have hnum := h.numAccounts
   have hser := h.serialized
   have h0 := entryAt_zero_nondup hser (by omega)
@@ -1151,7 +1197,7 @@ theorem four (h : BatchInput s input 4) :
     exact UInt64.ne_of_lt (hser.ascending 3 (by omega))
   rw [processFour_table input s (Four.parsed input s) (s.readU16 (Four.fourth input s))
     (by rw [parseFour_eq]; simp [h2, h3, h4])
-    (fun ⟨_, hd'⟩ => absurd (hd.symm.trans hd') (by decide)) (by rw [hd]; decide)]
+    (fun ⟨_, _, hd'⟩ => absurd (hd.symm.trans hd') (by decide)) (by rw [hd]; decide)]
   exact h.parsed _ (Or.inr rfl) hix (by simp [hrest])
     (by show Four.first input = _; rw [accountOf_nondup _ _ _ h0]; rfl)
     (by show Four.second input s = _
@@ -1162,20 +1208,9 @@ theorem four (h : BatchInput s input 4) :
       show Four.fourth input s = _
       rw [hfourth, accountOf_nondup _ _ _ (by rw [← hfourth]; exact h4nd)])
 
-theorem many (h : BatchInput s input n) (hn : 5 ≤ n) :
-    entrypoint input s = processGeneral input s := by
-  have hsmall := h.small
-  unfold entrypoint
-  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, h.numAccounts,
-    show (UInt64.ofNat n == 3) = false from ofNat_ne (k := 3) hsmall (by omega) (by omega),
-    show (UInt64.ofNat n == 4) = false from ofNat_ne (k := 4) hsmall (by omega) (by omega),
-    show (UInt64.ofNat n == 2) = false from ofNat_ne (k := 2) hsmall (by omega) (by omega),
-    show (UInt64.ofNat n == 1) = false from ofNat_ne (k := 1) hsmall (by omega) (by omega),
-    Bool.false_eq_true, ↓reduceIte]
-
 /-- Whatever its shape, the entrypoint serves it from a table of its accounts. -/
 theorem serves (h : BatchInput s input n) :
-    ∃ r t, BatchTable s input n r t ∧ entrypoint input s = serve r t := by
+    ∃ r t, Served s input n r t ∧ entrypoint input s = serve r t := by
   have h1 := h.nonempty
   rcases (show n = 1 ∨ n = 2 ∨ n = 3 ∨ n = 4 ∨ 5 ≤ n by omega) with rfl | rfl | rfl | rfl | hn
   · rw [h.one]; exact h.general
@@ -1191,7 +1226,7 @@ end BatchInput
     runs the batch on a table of the input's accounts, having written nothing outside
     the stack, and the batch fails if an instruction it gets to is refused. -/
 theorem entrypoint_batch {s : SvmState} {input : Ptr} {n : Nat} (h : BatchInput s input n) :
-    ∃ r t, BatchTable s input n r t ∧
+    ∃ r t, Served s input n r t ∧
       entrypoint input s = Batch.run r.programId (r.accounts + r.count * 8) r.accounts
         (r.ix + 9) t ∧
       ∀ accounts cursor u, Batch.Reaches r.programId (r.accounts + r.count * 8) r.accounts
@@ -1216,7 +1251,7 @@ theorem entrypoint_batch {s : SvmState} {input : Ptr} {n : Nat} (h : BatchInput 
     those it is given, fails the batch, and with it everything the batch wrote. -/
 theorem entrypoint_batch_unapproved {s : SvmState} {input : Ptr} {n : Nat}
     (h : BatchInput s input n) :
-    ∃ r t, BatchTable s input n r t ∧
+    ∃ r t, Served s input n r t ∧
       ∀ accounts cursor u index, Batch.Reaches r.programId (r.accounts + r.count * 8)
           r.accounts (r.ix + 9) t accounts cursor u →
         let q := Batch.firstRequest r.programId accounts cursor u
@@ -1230,5 +1265,270 @@ theorem entrypoint_batch_unapproved {s : SvmState} {input : Ptr} {n : Nat}
   exact ⟨r, t, hb, fun accounts cursor u index hr hindex hun howned =>
     hfails accounts cursor u hr (Batch.step_refused _ _ index hindex
       (Request.refuses_unendorsed _ _ index hun) howned)⟩
+
+/-! ## A multisig authority -/
+
+/-- Such an input whose instruction's authority is `Multisig`-sized, and whose
+    program id, which follows the data, lies above the stack too. -/
+structure MultisigInput (s : SvmState) (input : Ptr) (n : Nat) (index : UInt64) : Prop
+    extends Shaped s input n where
+  names    : authorityIndex (s.readU8 (entryAt s input n + 8)) = some index
+  present  : index.toNat < n
+  multisig : s.readU64 (accountOf s input index.toNat + ABI.accDataLenOffset) = Multisig.size
+  program  : Above s.stackSp (entryAt s input n + s.readU64 (entryAt s input n) + 8)
+
+/-- A `Multisig`-sized account has not approved, as the inline paths ask it. -/
+theorem hasApproved_multisig (a : AccountView) (s : SvmState)
+    (h : s.readU64 (a + ABI.accDataLenOffset) = Multisig.size) : hasApproved a s = .ok false s := by
+  unfold hasApproved
+  by_cases hh : s.readU16 a = signedNonDupHeader <;>
+  simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU16, rawLoadU16, AccountView.dataLen,
+    rawLoadU64, ABI.accDupOffset, hh, h]
+
+theorem dispatchTwo_multisig (first second ix : Ptr) (s : SvmState)
+    (hd : s.readU8 (ix + 8) = Revoke.discriminator ∨
+      s.readU8 (ix + 8) = SetAuthority.discriminator)
+    (h : s.readU64 (second + ABI.accDataLenOffset) = Multisig.size) :
+    dispatchTwo first second ix s = .ok none s := by
+  unfold dispatchTwo discriminatorByte
+  rcases hd with hd | hd <;>
+  simp +decide [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU8, loadU64, rawLoadU8,
+    rawLoadU64, hd, hasApproved_multisig _ _ h, ite_run]
+
+theorem processThreeUnsigned_second (p : Parsed) (s : SvmState)
+    (hd : s.readU8 (p.ix + 8) = Revoke.discriminator ∨
+      s.readU8 (p.ix + 8) = SetAuthority.discriminator) :
+    processThreeUnsigned p s = dispatchParsed p s := by
+  have hne : s.readU8 (p.ix + 8) ≠ CloseAccount.discriminator ∧
+      s.readU8 (p.ix + 8) ≠ Burn.discriminator ∧
+      s.readU8 (p.ix + 8) ≠ InitializeAccount.discriminator2 := by
+    rcases hd with hd | hd <;> rw [hd] <;> decide
+  have h255 : (255 : UInt8) ≠ CloseAccount.discriminator ∧ (255 : UInt8) ≠ Burn.discriminator ∧
+      (255 : UInt8) ≠ InitializeAccount.discriminator2 := by decide
+  unfold processThreeUnsigned discriminatorAt
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, rawLoadU64, rawLoadU8, loadU64,
+    loadU8, UInt64.add_zero, ite_run]
+  by_cases hl : s.readU64 p.ix ≥ 1
+  · simp only [hl, ↓reduceIte, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq, hne.1, hne.2.1,
+      hne.2.2, false_and]
+  · simp only [hl, ↓reduceIte, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq, h255.1, h255.2.1,
+      h255.2.2, false_and]
+
+namespace MultisigInput
+
+variable {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
+
+/-- The authority of a transfer of either kind, when that is the instruction, is the
+    multisig. -/
+theorem transfer_multisig (h : MultisigInput s input n index) (d : UInt8) (k : UInt64)
+    (hk : authorityIndex d = some k) (hd : s.readU8 (entryAt s input n + 8) = d) :
+    s.readU64 (accountOf s input k.toNat + ABI.accDataLenOffset) = Multisig.size := by
+  have hidx := h.names
+  rw [hd, hk] at hidx
+  cases hidx
+  exact h.multisig
+
+theorem two (h : MultisigInput s input 2 index) :
+    ∃ r t, Served s input 2 r t ∧ entrypoint input s = serve r t := by
+  obtain ⟨r, t, hb, heq⟩ := h.general
+  refine ⟨r, t, hb, ?_⟩
+  have h0 := entryAt_zero_nondup h.serialized (by omega)
+  unfold entrypoint
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, h.numAccounts,
+    show (UInt64.ofNat 2 == 3) = false by decide, show (UInt64.ofNat 2 == 4) = false by decide,
+    show (UInt64.ofNat 2 == 2) = true by decide, Bool.false_eq_true, ↓reduceIte, parseTwo_eq]
+  have hsecond : Two.second input s = entryAt s input 1 := by
+    rw [entryAt_succ]; simp only [h0, ↓reduceIte]; rfl
+  by_cases hnd : s.readU8 (Two.second input s) = ABI.nonDupMarker
+  · have hix : Two.ix input s = entryAt s input 2 := by
+      rw [entryAt_succ, ← hsecond]; simp only [hnd, ↓reduceIte]; rfl
+    have hone : index = 1 := by
+      have := authorityIndex_pos h.names; have := h.present
+      rw [← UInt64.ofNat_toNat (x := index), show index.toNat = 1 by omega]; rfl
+    have hd := h.names
+    rw [hone, ← hix] at hd
+    have hms := h.multisig
+    rw [hone, show (1 : UInt64).toNat = 1 from rfl,
+      accountOf_nondup _ _ _ (by rw [← hsecond]; exact hnd), ← hsecond] at hms
+    simp only [hnd, ↓reduceIte, SolanaM.bind,
+      dispatchTwo_multisig _ _ _ s (authorityIndex_one hd) hms]
+    exact heq
+  · simp only [hnd, ↓reduceIte]
+    exact heq
+
+theorem three (h : MultisigInput s input 3 index) :
+    ∃ r t, Served s input 3 r t ∧ entrypoint input s = serve r t := by
+  have hnum := h.numAccounts
+  have hser := h.serialized
+  have h0 := entryAt_zero_nondup hser (by omega)
+  have hsecond : Three.second input s = entryAt s input 1 := by
+    rw [entryAt_succ]; simp only [h0, ↓reduceIte]; rfl
+  have hT : s.readU8 (entryAt s input 3 + 8) = Transfer.discriminator →
+      s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 2 + ABI.accDataLenOffset) = Multisig.size :=
+    fun hd => Or.inr (h.transfer_multisig _ 2 (by decide) hd)
+  have hnot : ¬ Transfer.Spec.FrameOk input s := not_frame_of hser hT
+  unfold entrypoint
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, hnum,
+    show (UInt64.ofNat 3 == 3) = true by decide, ↓reduceIte, Transfer.parseFrame_eq, hnot]
+  by_cases hc : s.readU8 (Three.second input s) = ABI.nonDupMarker ∧
+      s.readU64 (Three.third input s + ABI.accDataLenOffset) ≠ Multisig.size ∧
+      (s.readU16 (Three.third input s) = signedNonDupHeader ∨
+        s.readU16 (Three.third input s) = unsignedNonDupHeader)
+  rotate_left
+  · obtain ⟨r, t, hb, heq⟩ := h.general
+    refine ⟨r, t, hb, ?_⟩
+    simp only [parseThree_none input s hc]
+    unfold processSelfTransfer
+    simp only [Bind.bind, SolanaM.bind, selfFrame_none_of hser hT]
+    exact heq
+  obtain ⟨h2, hms, hheader⟩ := hc
+  have hthird : Three.third input s = entryAt s input 2 := by
+    rw [entryAt_succ, ← hsecond]; simp only [h2, ↓reduceIte]; rfl
+  have h3nd : s.readU8 (Three.third input s) = ABI.nonDupMarker := by
+    have hw : (s.readU16 (Three.third input s)).toUInt8 = ABI.nonDupMarker := by
+      rcases hheader with hh | hh <;> rw [hh] <;> decide
+    exact nondup_of_header s _ hw
+  have hix : Three.ix input s = entryAt s input 3 := by
+    rw [entryAt_succ, ← hthird]; simp only [h3nd, ↓reduceIte]; rfl
+  have hacc2 : accountOf s input 2 = Three.third input s := by
+    rw [hthird, accountOf_nondup _ _ _ (by rw [← hthird]; exact h3nd)]
+  -- The third is not a multisig, so the authority is the second.
+  have hone : index = 1 := by
+    have := h.present
+    rcases authorityIndex_cases h.names with rfl | rfl | rfl
+    · rfl
+    · have := h.multisig
+      rw [show (2 : UInt64).toNat = 2 from rfl, hacc2] at this
+      exact absurd this hms
+    · exact absurd this (by decide)
+  have hd : s.readU8 ((Three.parsed input s).ix + 8) = Revoke.discriminator ∨
+      s.readU8 ((Three.parsed input s).ix + 8) = SetAuthority.discriminator := by
+    apply authorityIndex_one
+    show authorityIndex (s.readU8 (Three.ix input s + 8)) = some 1
+    rw [hix, ← hone]; exact h.names
+  obtain ⟨r, t, hb, heq⟩ := h.parsed (Three.parsed input s) (Or.inl rfl) hix
+    (by simp [Three.parsed])
+    (by show Three.first input = _; rw [accountOf_nondup _ _ _ h0]; rfl)
+    (by show Three.second input s = _
+        rw [hsecond, accountOf_nondup _ _ _ (by rw [← hsecond]; exact h2)])
+    (by show Three.third input s = _; rw [hacc2])
+    (by omega)
+  refine ⟨r, t, hb, ?_⟩
+  rcases hheader with hs | hu
+  · have hst : Three.Signed input s :=
+      ⟨by rw [hnum]; rfl, hnot, by simpa [ABI.accDupOffset] using h2,
+        by simpa [ABI.accDupOffset] using hs, hms⟩
+    simp only [Three.parseThree_signed input s hst, Bool.not_true, Bool.false_eq_true,
+      ↓reduceIte]
+    simp only [SolanaM.bind, dispatchThree_second _ s hd]
+    exact heq
+  · have hun : Three.Unsigned input s :=
+      ⟨by rw [hnum]; rfl, hnot, by simpa [ABI.accDupOffset] using h2,
+        by simpa [ABI.accDupOffset] using hu, hms⟩
+    simp only [Three.parseThree_unsigned input s hun, Bool.not_false, ↓reduceIte,
+      processThreeUnsigned_second _ s hd]
+    exact heq
+
+theorem four (h : MultisigInput s input 4 index) :
+    ∃ r t, Served s input 4 r t ∧ entrypoint input s = serve r t := by
+  have hnum := h.numAccounts
+  have hser := h.serialized
+  have h0 := entryAt_zero_nondup hser (by omega)
+  have hT : s.readU8 (entryAt s input 4 + 8) = Transfer.checkedDiscriminator →
+      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 3 + ABI.accDataLenOffset) = Multisig.size :=
+    fun hd => Or.inr (h.transfer_multisig _ 3 (by decide) hd)
+  have hnot : ¬ Transfer.Spec.Checked.FrameOk input s := not_checked_frame_of hser hT
+  unfold entrypoint
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, hnum,
+    show (UInt64.ofNat 4 == 3) = false by decide, show (UInt64.ofNat 4 == 4) = true by decide,
+    Bool.false_eq_true, ↓reduceIte, Transfer.parseCheckedFrame_eq, hnot]
+  have hsecond : Four.second input s = entryAt s input 1 := by
+    rw [entryAt_succ]; simp only [h0, ↓reduceIte]; rfl
+  by_cases hc : s.readU8 (Four.second input s) = ABI.nonDupMarker ∧
+      s.readU8 (Four.third input s) = ABI.nonDupMarker ∧
+      (s.readU16 (Four.fourth input s)).toUInt8 = ABI.nonDupMarker
+  rotate_left
+  · obtain ⟨r, t, hb, heq⟩ := h.general
+    refine ⟨r, t, hb, ?_⟩
+    unfold processFour
+    simp only [Bind.bind, SolanaM.bind, parseFour_eq, hc, ↓reduceIte]
+    unfold processCheckedSelfTransfer
+    simp only [Bind.bind, SolanaM.bind, checkedSelfFrame_none_of hser hT]
+    exact heq
+  obtain ⟨h2, h3, h4⟩ := hc
+  have h4nd := nondup_of_header s _ h4
+  have hthird : Four.third input s = entryAt s input 2 := by
+    rw [entryAt_succ, ← hsecond]; simp only [h2, ↓reduceIte]; rfl
+  have hfourth : Four.fourth input s = entryAt s input 3 := by
+    rw [entryAt_succ, ← hthird]; simp only [h3, ↓reduceIte]; rfl
+  have hix : Four.ix input s = entryAt s input 4 := by
+    rw [entryAt_succ, ← hfourth]; simp only [h4nd, ↓reduceIte]; rfl
+  have hacc3 : accountOf s input 3 = Four.fourth input s := by
+    rw [hfourth, accountOf_nondup _ _ _ (by rw [← hfourth]; exact h4nd)]
+  have hrest : ¬ (Four.parsed input s).rest = (Four.parsed input s).ix := by
+    show ¬ Four.fourth input s = Four.ix input s
+    rw [hfourth, hix]
+    exact UInt64.ne_of_lt (hser.ascending 3 (by omega))
+  have hdisc : s.readU8 ((Four.parsed input s).ix + 8) = s.readU8 (entryAt s input 4 + 8) := by
+    show s.readU8 (Four.ix input s + 8) = _; rw [hix]
+  rw [processFour_table input s (Four.parsed input s) (s.readU16 (Four.fourth input s))
+    (by rw [parseFour_eq]; simp [h2, h3, h4])
+    (fun ⟨_, hm, hd'⟩ => by
+      have := h.transfer_multisig Approve.checkedDiscriminator 3 (by decide)
+        (by rw [← hdisc]; exact hd')
+      rw [show (3 : UInt64).toNat = 3 from rfl, hacc3] at this
+      exact hm this)
+    (by
+      intro hd'
+      have hidx := h.names
+      rw [← hdisc, hd', show authorityIndex InitializeAccount.discriminator = none by decide]
+        at hidx
+      cases hidx)]
+  exact h.parsed _ (Or.inr rfl) hix (by simp [hrest])
+    (by show Four.first input = _; rw [accountOf_nondup _ _ _ h0]; rfl)
+    (by show Four.second input s = _
+        rw [hsecond, accountOf_nondup _ _ _ (by rw [← hsecond]; exact h2)])
+    (by show Four.third input s = _
+        rw [hthird, accountOf_nondup _ _ _ (by rw [← hthird]; exact h3)])
+    (fun _ => by show Four.fourth input s = _; rw [hacc3])
+
+/-- Whatever its shape, the entrypoint serves it from a table of its accounts: no
+    inline path takes a multisig. -/
+theorem serves (h : MultisigInput s input n index) :
+    ∃ r t, Served s input n r t ∧ entrypoint input s = serve r t := by
+  have := authorityIndex_pos h.names
+  have := h.present
+  rcases (show n = 2 ∨ n = 3 ∨ n = 4 ∨ 5 ≤ n by omega) with rfl | rfl | rfl | hn
+  · exact h.two
+  · exact h.three
+  · exact h.four
+  · rw [h.many hn]; exact h.general
+
+end MultisigInput
+
+/-- **A multisig that has approved counts as a signature.** On any input the runtime
+    serializes, of up to 255 accounts, whose instruction's authority is a multisig
+    the program owns, with enough of its signers among the accounts after it and
+    none of them there unsigned, the entrypoint serves the request from a table of
+    the input's accounts, having written nothing outside the stack, and the verdict
+    on the authority is `0`: what an authority that signed gets. -/
+theorem entrypoint_multisig {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
+    (h : MultisigInput s input n index)
+    (hend : Endorsed s (accountOf s input index.toNat)
+      (entryAt s input n + s.readU64 (entryAt s input n) + 8) (accountsAfter s input n index)) :
+    ∃ r t, Served s input n r t ∧ entrypoint input s = serve r t ∧
+      r.verdict index t = .ok 0 t := by
+  obtain ⟨r, t, hb, heq⟩ := h.serves
+  refine ⟨r, t, hb, heq, Request.verdict_endorsed r t index ?_⟩
+  have hsmall : index ≤ 3 := by
+    rcases authorityIndex_cases h.names with rfl | rfl | rfl <;> decide
+  have hslot : r.accounts + index * 8 = slotAt r.accounts index.toNat := by
+    unfold slotAt; rw [UInt64.ofNat_toNat, UInt64.mul_comm]
+  rw [hslot, hb.slots _ h.present, hb.count,
+    candidates_after s t input r.accounts n index h.small h.present hsmall hb.slots, hb.programId]
+  exact hend.spared hb.spared (accountOf_above s input n _ h.serialized _ h.present) h.program
+    (accountsAfter_above h.serialized index)
 
 end LeanToken

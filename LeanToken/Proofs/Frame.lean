@@ -187,6 +187,93 @@ theorem Request.refuses_unendorsed (r : Request) (t : SvmState) (index : UInt64)
         AccountView.dataLen, AccountView.isSigner, rawLoadU8, hsize, hb, h.1]
   · exact Request.refuses_unsigned r t index hsize h.1
 
+/-- A multisig the program owns, initialized and with no more than eleven keys,
+    enough of whose registered keys belong to accounts in `present` that signed, and
+    none to one there that did not sign. Its verdict is then `0`: it has approved. -/
+def Endorsed (s : SvmState) (a : AccountView) (programId : Ptr)
+    (present : List AccountView) : Prop :=
+  s.readU64 (a + ABI.accDataLenOffset) = Multisig.size ∧
+  KeyEq s (AccountView.ownerPtr a) programId ∧
+  s.readU8 (fieldPtr a Multisig.isInitialized) = 1 ∧
+  (s.readU8 (fieldPtr a Multisig.count)).toUInt64.toNat ≤ 11 ∧
+  (∀ c ∈ present, (∃ i < (s.readU8 (fieldPtr a Multisig.count)).toUInt64.toNat,
+      KeyEq s (Authority.registered a (UInt64.ofNat i)) (AccountView.keyPtr c)) →
+    s.readU8 (c + ABI.accIsSignerOffset) ≠ 0) ∧
+  ∃ keys : List Nat, keys.Nodup ∧
+    (s.readU8 (fieldPtr a Multisig.required)).toUInt64.toNat ≤ keys.length ∧
+    ∀ i ∈ keys, Authority.SignedBy s a present
+      (s.readU8 (fieldPtr a Multisig.count)).toUInt64.toNat i
+
+/-- Two keys above the region compare the same after writes inside it. -/
+theorem keyEq_spared {lo hi : UInt64} {s t : SvmState} (hsp : Spared lo hi s t) (x y : Ptr)
+    (hx : hi ≤ x) (hxn : x ≤ 0xFFFFFFFFFFFFFF00) (hy : hi ≤ y) (hyn : y ≤ 0xFFFFFFFFFFFFFF00) :
+    KeyEq t x y ↔ KeyEq s x y := by
+  unfold KeyEq
+  rw [readU64_spared hsp _ (by bv_decide) (by bv_decide), readU64_spared hsp _ (by bv_decide)
+      (by bv_decide), readU64_spared hsp _ (by bv_decide) (by bv_decide),
+    readU64_spared hsp _ (by bv_decide) (by bv_decide), readU64_spared hsp _ (by bv_decide)
+      (by bv_decide), readU64_spared hsp _ (by bv_decide) (by bv_decide),
+    readU64_spared hsp _ (by bv_decide) (by bv_decide), readU64_spared hsp _ (by bv_decide)
+      (by bv_decide)]
+
+theorem Endorsed.spared {lo hi : UInt64} {s t : SvmState} {a : AccountView} {programId : Ptr}
+    {present : List AccountView} (hsp : Spared lo hi s t) (ha : Above hi a)
+    (hprog : Above hi programId) (hpresent : ∀ c ∈ present, Above hi c)
+    (h : Endorsed s a programId present) : Endorsed t a programId present := by
+  obtain ⟨halo, hano⟩ := ha
+  obtain ⟨hplo, hpno⟩ := hprog
+  obtain ⟨hlen, howner, hinit, hslots, hsigned, keys, hnodup, hreq, hkeys⟩ := h
+  have r8 := fun (x : UInt64) (hx : hi ≤ x) => readU8_spared hsp x hx
+  have hcount : t.readU8 (fieldPtr a Multisig.count) = s.readU8 (fieldPtr a Multisig.count) :=
+    r8 _ (by unfold fieldPtr; bv_decide)
+  -- A registered key and the key of a present account compare the same.
+  have hkey : ∀ (i : Nat) (c : AccountView), i < 256 → c ∈ present →
+      (KeyEq t (Authority.registered a (UInt64.ofNat i)) (AccountView.keyPtr c) ↔
+        KeyEq s (Authority.registered a (UInt64.ofNat i)) (AccountView.keyPtr c)) := by
+    intro i c hi hc
+    obtain ⟨hclo, hcno⟩ := hpresent c hc
+    have hx : UInt64.ofNat i < 256 := by
+      rw [UInt64.lt_iff_toNat_lt]; simp; omega
+    unfold Authority.registered fieldPtr AccountView.keyPtr
+    generalize UInt64.ofNat i = x at hx
+    exact keyEq_spared hsp _ _ (by bv_decide) (by bv_decide) (by bv_decide) (by bv_decide)
+  have hc256 : (s.readU8 (fieldPtr a Multisig.count)).toUInt64.toNat < 256 := by
+    have := (s.readU8 (fieldPtr a Multisig.count)).toNat_lt; simp; omega
+  refine ⟨?_, ?_, ?_, ?_, ?_, keys, hnodup, ?_, ?_⟩
+  · rw [readU64_spared hsp _ (by bv_decide) (by bv_decide)]; exact hlen
+  · rw [keyEq_spared hsp _ _ (by unfold AccountView.ownerPtr; bv_decide)
+      (by unfold AccountView.ownerPtr; bv_decide) hplo (by bv_decide)]
+    exact howner
+  · rw [r8 _ (by unfold fieldPtr; bv_decide)]; exact hinit
+  · rw [hcount]; exact hslots
+  · intro c hc ⟨i, hi, hk⟩
+    rw [hcount] at hi
+    obtain ⟨hclo, hcno⟩ := hpresent c hc
+    rw [r8 _ (by bv_decide)]
+    exact hsigned c hc ⟨i, hi, (hkey i c (by omega) hc).mp hk⟩
+  · rw [r8 _ (by unfold fieldPtr; bv_decide)]; exact hreq
+  · intro i hi
+    obtain ⟨hlt, c, hc, hk, hsig⟩ := hkeys i hi
+    obtain ⟨hclo, hcno⟩ := hpresent c hc
+    rw [hcount]
+    exact ⟨hlt, c, hc, (hkey i c (by omega) hc).mpr hk, by rw [r8 _ (by bv_decide)]; exact hsig⟩
+
+/-- A request whose authority is a multisig that has approved, of the candidates its
+    verdict weighs, has the verdict `0`, as an account that signed has. -/
+theorem Request.verdict_endorsed (r : Request) (t : SvmState) (index : UInt64)
+    (h : Endorsed t (t.readU64 (r.accounts + index * 8)) r.programId
+      (Authority.candidates t (r.accounts + (index + 1) * 8) (r.count - (index + 1)).toNat)) :
+    r.verdict index t = .ok 0 t := by
+  obtain ⟨hlen, howner, hinit, hslots, hsigned, henough⟩ := h
+  have hmultisig : Authority.isMultisig (t.readU64 (r.accounts + index * 8)) r.programId t =
+      .ok true t := by
+    unfold Authority.isMultisig
+    simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen, rawLoadU64,
+      keyEq_eq, hlen, howner]
+  have hv := Authority.verdict_enough _ _ _ _ t hmultisig hinit hslots hsigned henough
+  unfold Request.verdict Request.account
+  simp [Bind.bind, SolanaM.bind, loadU64, rawLoadU64, AccountView.dataLen, hlen, hv]
+
 /-! ## Serving a request -/
 
 /-- A request served outside a batch, for an instruction whose authority's verdict
