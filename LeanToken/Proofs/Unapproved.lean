@@ -71,6 +71,25 @@ theorem refused_after {α β : Type} {m : SolanaM α} {f : α → SolanaM β} {s
     (hm : m s = .ok a s) (hf : Refused (f a s) s) : Refused (SolanaM.bind m f s) s := by
   unfold SolanaM.bind; rw [hm]; exact hf
 
+/-- Steps in sequence associate, so that a sequence can be read from its head. -/
+theorem bind_assoc {α β γ : Type} (m : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
+    (m.bind f).bind g = m.bind fun a => (f a).bind g := by
+  funext s
+  unfold SolanaM.bind
+  cases m s <;> rfl
+
+/- Not proved by `rfl` alone: as a definitional rewrite it has the kernel compare
+   whole instructions before and after. -/
+theorem pure_bind {α β : Type} (a : α) (f : α → SolanaM β) :
+    (SolanaM.pure a).bind f = f a := by
+  funext s; rfl
+
+theorem loadU64_eq (p o : UInt64) (s : SvmState) :
+    loadU64 p o s = .ok (s.readU64 (p + o)) s := rfl
+
+theorem loadU8_eq (p o : UInt64) (s : SvmState) :
+    loadU8 p o s = .ok (s.readU8 (p + o)) s := rfl
+
 /-- Close a goal that a single step wrote nothing. More steps are added below. -/
 syntax "kept_leaf" : tactic
 macro_rules | `(tactic| kept_leaf) => `(tactic| with_reducible exact kept_pure _ _)
@@ -223,7 +242,10 @@ macro "refuse" : tactic => `(tactic|
     | (with_reducible refine refused_then ?_; refuse_leaf)
     | (with_reducible refine refused_after (ownerless_eq _ _) ?_
        simp only [*, decide_false, Bool.not_false, Bool.false_eq_true, ↓reduceIte])
+    | (with_reducible refine refused_after (by assumption) ?_)
+    | (with_reducible refine refused_after (loadU64_eq _ _ _) ?_)
     | (with_reducible refine refused_bind ?_ (fun _ => ?_); focus (kept; done))
+    | with_reducible refine refused_then ?_
     | split
     | dsimp only)
 

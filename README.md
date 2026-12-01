@@ -207,11 +207,20 @@ an error for it.
   of an account that was passed and signed. `unapproved_of_few` is the converse
   the theorems above need: short of that, the multisig has not approved.
 
+- `route_refused` ([`General.lean`](LeanToken/Proofs/General.lean)): the same on the
+  general path, for whichever instruction a request names. The dispatch, given a
+  table of accounts, asks for the verdict on the account where that instruction
+  keeps its authority; when the verdict is an error the request is refused, having
+  written nothing, inside a `Batch` or not. `refuses_unsigned` and `refuses_few`
+  say when the verdict is one: for an ordinary account that did not sign, and for
+  a multisig short of signers among the accounts that follow it.
+
 The proofs show that everything such an instruction does before it asks for the
 approval only reads, and that the two loops which tally a multisig's signers keep
-a true count. What is not proved: that the entrypoint, on its general path, hands
-an instruction the verdict of its own authority; and the other direction for a
-multisig, that enough signers are always enough.
+a true count. What is not proved: that the table of accounts the entrypoint builds
+on its general path holds the accounts of the input, and that a `Batch` hands each
+of its instructions its own run of them; and the other direction for a multisig,
+that enough signers are always enough.
 
 Where a delegate pays, the outcome describes the state after its payment by what
 the instruction then reads from it. That this payment leaves balances, supply and

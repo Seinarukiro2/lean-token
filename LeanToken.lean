@@ -12,3 +12,4 @@ import LeanToken.Proofs.SetAuthority
 import LeanToken.Proofs.TransferChecked
 import LeanToken.Proofs.Unsigned
 import LeanToken.Proofs.Multisig
+import LeanToken.Proofs.General
