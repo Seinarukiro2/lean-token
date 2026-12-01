@@ -288,4 +288,132 @@ theorem entrypoint_multisig {s : SvmState} {input : Ptr} {n : Nat}
   unfold General.accountsOf
   rw [h0, h1, h2, hb.ix]
 
+/-! ## Extra accounts -/
+
+/-- On four accounts, an instruction none of the inline paths runs is served from a
+    table of them: not a `TransferChecked`, an `ApproveChecked` or an
+    `InitializeAccount`. -/
+theorem _root_.LeanToken.Shaped.four_other {s : SvmState} {input : Ptr} (h : Shaped s input 4)
+    (h12 : s.readU8 (entryAt s input 4 + 8) ≠ checkedDiscriminator)
+    (h13 : s.readU8 (entryAt s input 4 + 8) ≠ Approve.checkedDiscriminator)
+    (h1 : s.readU8 (entryAt s input 4 + 8) ≠ InitializeAccount.discriminator) :
+    ∃ r t, Served s input 4 r t ∧ entrypoint input s = serve r t := by
+  have hnum := h.numAccounts
+  have hser := h.serialized
+  have h0 := entryAt_zero_nondup hser (by omega)
+  have hT : s.readU8 (entryAt s input 4 + 8) = checkedDiscriminator →
+      s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) = 0 ∨
+      s.readU64 (accountOf s input 3 + ABI.accDataLenOffset) = Multisig.size :=
+    fun hd => absurd hd h12
+  have hnot : ¬ Spec.Checked.FrameOk input s := not_checked_frame_of hser hT
+  unfold entrypoint
+  simp only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, hnum,
+    show (UInt64.ofNat 4 == 3) = false by decide, show (UInt64.ofNat 4 == 4) = true by decide,
+    Bool.false_eq_true, ↓reduceIte, parseCheckedFrame_eq, hnot]
+  have hsecond : Four.second input s = entryAt s input 1 := by
+    rw [entryAt_succ]; simp only [h0, ↓reduceIte]; rfl
+  by_cases hc : s.readU8 (Four.second input s) = ABI.nonDupMarker ∧
+      s.readU8 (Four.third input s) = ABI.nonDupMarker ∧
+      (s.readU16 (Four.fourth input s)).toUInt8 = ABI.nonDupMarker
+  rotate_left
+  · obtain ⟨r, t, hb, heq⟩ := h.general
+    refine ⟨r, t, hb, ?_⟩
+    unfold processFour
+    simp only [Bind.bind, SolanaM.bind, parseFour_eq, hc, ↓reduceIte]
+    unfold processCheckedSelfTransfer
+    simp only [Bind.bind, SolanaM.bind, checkedSelfFrame_none_of hser hT]
+    exact heq
+  obtain ⟨h2, h3, h4⟩ := hc
+  have h4nd := nondup_of_header s _ h4
+  have hthird : Four.third input s = entryAt s input 2 := by
+    rw [entryAt_succ, ← hsecond]; simp only [h2, ↓reduceIte]; rfl
+  have hfourth : Four.fourth input s = entryAt s input 3 := by
+    rw [entryAt_succ, ← hthird]; simp only [h3, ↓reduceIte]; rfl
+  have hix : Four.ix input s = entryAt s input 4 := by
+    rw [entryAt_succ, ← hfourth]; simp only [h4nd, ↓reduceIte]; rfl
+  have hrest : ¬ (Four.parsed input s).rest = (Four.parsed input s).ix := by
+    show ¬ Four.fourth input s = Four.ix input s
+    rw [hfourth, hix]
+    exact UInt64.ne_of_lt (hser.ascending 3 (by omega))
+  have hdisc : s.readU8 ((Four.parsed input s).ix + 8) = s.readU8 (entryAt s input 4 + 8) := by
+    show s.readU8 (Four.ix input s + 8) = _; rw [hix]
+  rw [processFour_table input s (Four.parsed input s) (s.readU16 (Four.fourth input s))
+    (by rw [parseFour_eq]; simp [h2, h3, h4])
+    (fun ⟨_, _, hd'⟩ => h13 (by rw [← hdisc]; exact hd')) (by rw [hdisc]; exact h1)]
+  exact h.parsed _ (Or.inr rfl) hix (by simp [hrest])
+    (by show Four.first input = _; rw [accountOf_nondup _ _ _ h0]; rfl)
+    (by show Four.second input s = _
+        rw [hsecond, accountOf_nondup _ _ _ (by rw [← hsecond]; exact h2)])
+    (by show Four.third input s = _
+        rw [hthird, accountOf_nondup _ _ _ (by rw [← hthird]; exact h3)])
+    (fun _ => by
+      show Four.fourth input s = _
+      rw [hfourth, accountOf_nondup _ _ _ (by rw [← hfourth]; exact h4nd)])
+
+/-- The verdict on an authority that is not `Multisig`-sized: `0` if it signed. -/
+theorem Request.verdict_ordinary (r : Request) (t : SvmState) (index : UInt64)
+    (h : t.readU64 (t.readU64 (r.accounts + index * 8) + ABI.accDataLenOffset) ≠ Multisig.size) :
+    r.verdict index t = .ok (if t.readU8 (t.readU64 (r.accounts + index * 8) +
+      ABI.accIsSignerOffset) ≠ 0 then 0 else Err.missingRequiredSignature) t := by
+  unfold Request.verdict Request.account
+  by_cases hs : t.readU8 (t.readU64 (r.accounts + index * 8) + ABI.accIsSignerOffset) = 0 <;>
+  simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64,
+    AccountView.dataLen, AccountView.isSigner, rawLoadU8, h, hs]
+
+/-- **A transfer with extra accounts.** On any input the runtime serializes, of four
+    to 255 accounts, carrying a `Transfer` between two distinct accounts whose
+    authority is not a multisig, the entrypoint does what `General.outcome` says of
+    those accounts, with the verdict `0` if the authority signed and a missing
+    signature otherwise, in the state with its table written; then it checks that the
+    program owns the accounts of a transfer that wrote nothing. -/
+theorem entrypoint_extra {s : SvmState} {input : Ptr} {n : Nat}
+    (h : Shaped s input n) (hn : 4 ≤ n)
+    (hd : s.readU8 (entryAt s input n + 8) = discriminator)
+    (hdata : 9 ≤ s.readU64 (entryAt s input n))
+    (hne : accountOf s input 1 ≠ accountOf s input 0)
+    (hord : s.readU64 (accountOf s input 2 + ABI.accDataLenOffset) ≠ Multisig.size) :
+    ∃ r t, Served s input n r t ∧
+      entrypoint input s = SolanaM.bind
+        (General.outcome
+          { source := accountOf s input 0, destination := accountOf s input 1,
+            authority := accountOf s input 2, ix := entryAt s input n }
+          (if s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) ≠ 0 then 0
+            else Err.missingRequiredSignature))
+        (fun _ => requireTransferOwned r 1) t := by
+  obtain ⟨r, t, hb, heq⟩ : ∃ r t, Served s input n r t ∧ entrypoint input s = serve r t := by
+    rcases (show n = 4 ∨ 5 ≤ n by omega) with rfl | h5
+    · exact h.four_other (by rw [hd]; decide) (by rw [hd]; decide) (by rw [hd]; decide)
+    · rw [h.many h5]; exact h.general
+  refine ⟨r, t, hb, ?_⟩
+  obtain ⟨hixlo, hixno⟩ := h.serialized.above n (Nat.le_refl n)
+  obtain ⟨halo, hano⟩ := accountOf_above s input n _ h.serialized 2 (by omega)
+  have hlen : t.readU64 r.ix = s.readU64 (entryAt s input n) := by
+    rw [hb.ix, readU64_spared hb.spared _ hixlo (by bv_decide)]
+  have hdisc : t.readU8 (r.ix + 8) = s.readU8 (entryAt s input n + 8) := by
+    rw [hb.ix, readU8_spared hb.spared _ (by bv_decide)]
+  have hslot : ∀ k : Nat, k < n → t.readU64 (r.accounts + 8 * UInt64.ofNat k) =
+      accountOf s input k := fun k hk => hb.slots k hk
+  have h0 := hslot 0 (by omega)
+  have h1 := hslot 1 (by omega)
+  have h2 := hslot 2 (by omega)
+  simp only [show (8 : UInt64) * UInt64.ofNat 0 = 0 from rfl,
+    show (8 : UInt64) * UInt64.ofNat 1 = 8 from rfl,
+    show (8 : UInt64) * UInt64.ofNat 2 = 16 from rfl, UInt64.add_zero] at h0 h1 h2
+  have hcount : 3 ≤ r.count := by
+    rw [hb.count, UInt64.le_iff_toNat_le, toNat_ofNat_small h.small]
+    show 3 ≤ n; omega
+  have hv := Request.verdict_ordinary r t 2 (by
+    rw [show (2 : UInt64) * 8 = 16 from rfl, h2,
+      readU64_spared hb.spared _ (by bv_decide) (by bv_decide)]
+    exact hord)
+  rw [show (2 : UInt64) * 8 = 16 from rfl, h2,
+    readU8_spared hb.spared _ (by bv_decide)] at hv
+  rw [heq, serve_dispatch r t (by rw [hlen]; exact UInt64.le_trans (by decide) hdata)
+      (by rw [hdisc, hd]; rfl),
+    dispatch_transfer r t (by rw [hdisc, hd]),
+    processTransfer_general r t _ (by rw [hlen]; exact hdata) hcount hv
+      (by rw [h0, h1]; exact hne)]
+  unfold General.accountsOf
+  rw [h0, h1, h2, hb.ix]
+
 end LeanToken.Transfer

@@ -128,17 +128,19 @@ shape:
   or paid for and settled, wrapped SOL included. `process_general` is that outcome
   for the general instance with any verdict, so it also covers an authority short of
   approval.
+- **`Transfer.entrypoint_extra`**: the same for a `Transfer` with extra accounts, four
+  or more, whose authority is an ordinary account: the verdict is `0` if it signed
+  and a missing signature otherwise.
 - `verdict_multisig` and `verdict_enough`
   ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
   at least as many distinct registered keys as it requires belong to accounts that
   were passed and signed; and it does approve then, provided no account holding one
   of its keys was passed unsigned.
 
-**Not proved.** The outcome of the other fifteen instructions and of the unusual
-shapes (extra accounts, an account in two roles, `Batch`). With a multisig, the
-outcome is proved for `Transfer`; for the other instructions, only that the multisig
-counts as a signature. These are
-covered by the differential scenarios only.
+**Not proved.** The outcome of the other fifteen instructions, and of the unusual
+shapes of instructions other than `Transfer`: extra accounts, a multisig (only that
+it counts as a signature), an account in two roles, `Batch`. These are covered by
+the differential scenarios only.
 
 **Assumptions.**
 
