@@ -1,0 +1,3 @@
+#!/bin/sh
+# solana-verify asks the image for its Rust toolchain (`rustup show active-toolchain`); this one has Lean's.
+echo "lean-4.36.0 (lean-token build image)"

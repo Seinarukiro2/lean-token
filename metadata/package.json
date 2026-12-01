@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The tool scripts/deploy.sh writes the program's records with, at a fixed version.",
+  "dependencies": {
+    "@solana-program/program-metadata": "0.11.0"
+  }
+}

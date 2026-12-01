@@ -1,0 +1,22 @@
+#!/bin/sh
+# solana-verify builds through cargo: `cargo … fetch …`, then `cargo build-sbf -- … --manifest-path
+# <repo>/verify/Cargo.toml`. There is nothing to fetch, and the build is the Lean program's: every proof
+# is checked, then the program is compiled, and its output is put where solana-verify looks for it
+# (verify/target/deploy).
+set -eu
+case " $* " in *" fetch "*) exit 0 ;; esac
+case " $* " in *" build-sbf "*) ;; *) echo "this image only builds lean-token (cargo build-sbf)" >&2; exit 1 ;; esac
+manifest=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --manifest-path) manifest=$2; shift ;;
+    --manifest-path=*) manifest=${1#*=} ;;
+  esac
+  shift
+done
+here=$(cd "$(dirname "${manifest:-./Cargo.toml}")" && pwd)
+cd "$here/.."
+lake build
+mkdir -p build "$here/target/deploy"
+lake exe lean-svm build LeanToken.Program LeanToken.entrypoint -o build/lean_token.so
+cp build/lean_token.so "$here/target/deploy/lean_token.so"

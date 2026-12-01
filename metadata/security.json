@@ -1,0 +1,12 @@
+{
+  "name": "Lean Token",
+  "logo": "https://raw.githubusercontent.com/Seinarukiro2/lean-token/main/metadata/logo.png",
+  "description": "The SPL Token program written in Lean 4, with its behaviour proved in Lean.",
+  "version": "0.1.0",
+  "project_url": "https://github.com/Seinarukiro2/lean-token",
+  "contacts": "link:https://github.com/Seinarukiro2/lean-token/security/advisories/new",
+  "policy": "Unaudited and upgradeable: the author holds the upgrade authority until an audit. Report a vulnerability privately through a GitHub security advisory on the repository.",
+  "preferred_languages": "en",
+  "source_code": "https://github.com/Seinarukiro2/lean-token",
+  "auditors": "None"
+}

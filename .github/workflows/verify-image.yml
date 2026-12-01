@@ -1,0 +1,23 @@
+# Publishes verify/Dockerfile as ghcr.io/seinarukiro2/lean-token-verify, the image in which solana-verify
+# builds lean-token (the "verified" mark on Solscan and the Solana Explorer). The digest it prints is
+# what a verification names.
+name: verify-image
+on:
+  push:
+    branches: [main]
+    paths: [verify/Dockerfile, verify/bin/**]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - run: |
+          image=ghcr.io/seinarukiro2/lean-token-verify:lean-4.36.0
+          docker build -t "$image" verify
+          docker push "$image"
+          echo "$(docker inspect --format '{{index .RepoDigests 0}}' "$image")" | tee -a "$GITHUB_STEP_SUMMARY"

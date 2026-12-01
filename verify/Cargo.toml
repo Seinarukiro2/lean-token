@@ -1,0 +1,12 @@
+# solana-verify finds the program to build by a Cargo library's name and needs a Cargo.lock beside it.
+# There is no Rust here: in the build image (Dockerfile), `cargo build-sbf` builds the Lean program.
+[package]
+name = "lean_token"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[workspace]
