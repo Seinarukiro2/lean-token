@@ -55,216 +55,75 @@ Some less common shapes have a loop-free path of their own:
 | `CloseAccount` of a system-owned account, unsigned | **89 CU** | 118 CU |
 
 Everything else is served from a table of account addresses built in one walk of
-the input, and is mostly slower than `p-token`. That includes `Batch`, which runs
-each of its instructions that way:
+the input, and is mostly slower than `p-token`: multisig authorities, surplus
+accounts, one account in two roles, and `Batch`.
 
 | Scenario | `lean-token` | `p-token` |
 |---|---:|---:|
 | `Transfer` with an extra account | 182 CU | **139 CU** |
-| `Transfer`, authority is also the source | 204 CU | **134 CU** |
-| `TransferChecked` with an extra account | 218 CU | **158 CU** |
 | `Transfer`, multisig 2 of 3 | 366 CU | **313 CU** |
-| `MintTo`, multisig 2 of 3 | 356 CU | **282 CU** |
-| `CloseAccount`, multisig 2 of 3 | 342 CU | **269 CU** |
-| `InitializeMultisig2`, 2 of 3 | 314 CU | **304 CU** |
-| `InitializeMultisig`, 2 of 3 | 212 CU | **189 CU** |
 | `Batch` of one `Transfer` | 234 CU | **200 CU** |
-| `Batch` of two `Transfer`s | 394 CU | **352 CU** |
 | `Batch` of eleven `Transfer`s | 2,046 CU | **1,965 CU** |
-| `Batch`: `InitializeMint2`, `InitializeAccount3`, `MintTo` | 724 CU | **689 CU** |
 
-Of the scenarios, 685 are the others over again, each as the only instruction of a
-`Batch`. Of the 310 that succeed on their own, `lean-token` is cheaper in 256 and
-dearer in 54: every multisig scenario, both instructions that create a multisig,
-and inputs with a surplus account or with one account in two roles. Of the 320
-that succeed inside a `Batch`, it is cheaper in 145 and dearer in 175.
+Of the 310 scenarios that succeed on their own, `lean-token` is cheaper in 256;
+of the 320 that succeed inside a `Batch`, in 145.
 
-Rejected instructions mostly cost less than in `p-token`, but most of that gap is
-`p-token` logging the error message, which `lean-token` does not do.
+**Intended difference.** `lean-token` rejects a transfer, mint or burn that would
+wrap a balance or the supply around `u64`. `p-token` lets those wrap, relying on the
+supply invariant to make such states unreachable.
 
-**Intended difference.** `lean-token` rejects an instruction that would wrap a
-balance or the supply around `u64`: a transfer or mint into a balance near
-`u64::MAX`, or a burn larger than the supply. `p-token` lets those wrap, relying on
-the supply invariant to make such states unreachable.
-
-**Rent.** The rent sysvar carries its exemption threshold as an `f64`. Only the two
-values in use, 1.0 and 2.0, are supported; any other makes the instructions that
-need the rent-exempt minimum fail. Both are covered by scenarios.
-
-**Batch.** An instruction inside a batch is preceded by one byte for the length of
-its data. `lean-token` writes that length, as the `u64` the runtime would have put
-there, over the eight bytes before the data: bytes of the batch it has already
-read. The data is then framed like any instruction's and served by the same code.
+**Rent.** Only the exemption thresholds in use, 1.0 and 2.0, are supported.
 
 **Compiler.** `lean-token` builds against a
 [fork of `lean-svm`](https://github.com/Seinarukiro2/lean-svm/tree/sol-set-return-data)
-that adds the `sol_get_rent_sysvar` and `sol_set_return_data` syscalls, two commits
-on top of upstream.
+that adds the `sol_get_rent_sysvar` and `sol_set_return_data` syscalls.
 
 ## What is proved
 
-For thirteen instructions in their usual shape, the proofs state what the program's
-entrypoint does with every input: the error it fails with, or the machine state it
-leaves. Each `entrypoint_usual` says that the entrypoint returns exactly the
-`Spec.outcome` defined beside it, and each `Spec.refusal` lists what is refused
-before anything is written, in the order `spl-token` reports it.
+**Outcome.** For thirteen instructions in their usual shape (distinct accounts, an
+authority that signed and is not a multisig), `entrypoint_usual` states exactly what
+the entrypoint does with every input: the error it fails with, in the order
+`spl-token` reports it, or the state it leaves. These are `Transfer`,
+`TransferChecked`, `MintTo`, `MintToChecked`, `Burn`, `BurnChecked`, `Approve`,
+`ApproveChecked`, `Revoke`, `SetAuthority`, `FreezeAccount`, `ThawAccount` and
+`CloseAccount`. On top of that:
 
-**`Transfer`**, between two distinct token accounts, by an authority that signed and
-is not a multisig ([`TransferUsual.lean`](LeanToken/Proofs/TransferUsual.lean),
-[`TransferOutcome.lean`](LeanToken/Proofs/TransferOutcome.lean),
-[`Transfer.lean`](LeanToken/Proofs/Transfer.lean)):
+- a refused `Transfer` writes nothing (`entrypoint_refused`);
+- a `Transfer` by the owner preserves the sum of the two balances
+  (`entrypoint_plain_conserves`);
+- `MintTo` and `Burn` move the supply by exactly what the balance moves
+  (`entrypoint_usual_mints`, `entrypoint_usual_burns`).
 
-- `entrypoint_usual`: the transfer is refused, or paid for and settled. The delegate
-  pays with its allowance and is removed once nothing is left of it. A destination
-  balance that would wrap around is an overflow. A transfer of nothing writes no
-  more, and requires that the program owns both accounts. Otherwise the amount
-  moves between the balances, and for wrapped SOL so do the lamports behind it.
-- `entrypoint_refused`: a refused transfer fails with exactly that error and writes
-  nothing.
-- `entrypoint_plain_conserves`: a transfer by the owner that succeeds preserves the
-  sum of the two balances as natural numbers.
+**No approval, no write.** The converse holds for every input, not only the usual
+shape:
 
-**`TransferChecked`**, between two distinct token accounts of the mint it names, by
-an authority that signed and is not a multisig
-([`TransferChecked.lean`](LeanToken/Proofs/TransferChecked.lean)):
-
-- `entrypoint_usual_checked`: the same outcome as for `Transfer`, with one more
-  refusal: the mint or its decimals are not as stated. It rests on `process_framed`,
-  which says what a transfer does on accounts wherever in the input they are.
-
-**`MintTo`** and **`MintToChecked`**, by an authority that signed and is not a
-multisig ([`MintTo.lean`](LeanToken/Proofs/MintTo.lean)):
-
-- `entrypoint_usual`: minting is refused, for the checked form also if the mint has
-  other decimals than stated; or fails with an overflow, because the
-  supply or the destination balance would wrap around; or, for an amount of zero,
-  writes nothing and requires that the program owns both accounts; or adds the
-  amount to the supply and to the balance.
-- `entrypoint_usual_mints`: minting that succeeds adds the amount to the supply and
-  to the destination balance as natural numbers.
-
-**`Burn`** and **`BurnChecked`**, by an authority that signed and is not a multisig
-([`Burn.lean`](LeanToken/Proofs/Burn.lean)):
-
-- `entrypoint_usual`: burning is refused; or paid for, by the delegate with its
-  allowance and by nobody if the account is ownerless, and then fails with an
-  overflow if the amount exceeds the supply, or for an amount of zero writes no
-  more and requires that the program owns both accounts, or takes the amount off
-  the balance and off the supply.
-- `entrypoint_usual_burns`: burning that succeeds, and that no delegate paid for,
-  takes the amount off the supply and off the source balance as natural numbers.
-
-**`Approve`**, **`ApproveChecked`**, **`Revoke`**, **`SetAuthority`**,
-**`FreezeAccount`**, **`ThawAccount`** and **`CloseAccount`**, by an authority that
-signed and is not a multisig ([`Approve.lean`](LeanToken/Proofs/Approve.lean),
-[`Revoke.lean`](LeanToken/Proofs/Revoke.lean),
-[`SetAuthority.lean`](LeanToken/Proofs/SetAuthority.lean),
-[`ToggleState.lean`](LeanToken/Proofs/ToggleState.lean),
-[`CloseAccount.lean`](LeanToken/Proofs/CloseAccount.lean)): an `entrypoint_usual`
-each.
-
-- An approval is refused, for the checked form also if the mint or its decimals are
-  not as stated, or sets the delegate and its allowance, replacing any there were.
-- Revoking is refused, or removes the delegate and its allowance. The delegate may
-  revoke itself.
-- Setting an authority is refused, or sets or clears it. A new owner inherits
-  neither the delegation nor, for wrapped SOL, the close authority; an owner cannot
-  be cleared; a mint or freeze authority, once cleared, cannot be set again.
-- Freezing or thawing is refused, or changes the state of the account and nothing
-  else.
-- Closing is refused, or moves the lamports of the account to the destination and
-  hands the account back to the system program: no owner, no lamports, no data. A
-  frozen account can be closed; one that holds tokens cannot, unless they are
-  wrapped SOL; an ownerless one can by anybody, into the incinerator.
-
-Together `entrypoint_usual_mints` and `entrypoint_usual_burns` say that on these
-paths the supply moves by exactly what the balance does: the gap between a mint's
-supply and its tokens stays what it was.
-
-### No approval, no write
-
-The theorems above are about an authority that signed.
-[`Unapproved.lean`](LeanToken/Proofs/Unapproved.lean) proves the converse for nine
-instructions, with no condition on where the accounts are or what they hold: if the
-authority has not approved, the instruction is refused, in the very state it began
-in. Not approved means that it did not sign, or that `Authority.verdict` returned
-an error for it.
-
-- `process_unapproved` for `Transfer`, `MintTo`, `Burn`, `Approve`, `Revoke`,
-  `SetAuthority`, `FreezeAccount` and `ThawAccount`, `CloseAccount` and
-  `UnwrapLamports`, their checked forms included. For `Burn` and `CloseAccount` the
-  account must not be ownerless: one that is can be burned from and closed by
-  anybody.
-- `verdict_of_account`: an authority that is not a multisig has approved exactly if
-  it signed.
-- `entrypoint_unsigned_burn`, `entrypoint_unsigned_close`
-  ([`Unsigned.lean`](LeanToken/Proofs/Unsigned.lean)): the entrypoint refuses these
-  two on three accounts whose authority did not sign, having written nothing.
-
+- **`entrypoint_unsigned`** ([`Entry.lean`](LeanToken/Proofs/Entry.lean)): on any
+  input of up to 255 accounts, an instruction whose authority has not approved is
+  refused by the entrypoint, having written nothing outside the stack. Not approved
+  means it did not sign and, if it is a multisig, fewer of its signers than it
+  requires are accounts after it that signed. This covers every instruction with an
+  authority and every shape of accounts, duplicates included.
+- **`entrypoint_batch_unapproved`**: in a `Batch`, an instruction whose authority has
+  not approved, in the state the instructions before it left, fails the whole
+  batch.
 - `verdict_multisig` ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig
-  approves only if enough of its registered keys signed. When its verdict is `0`
-  there are at least as many distinct registered keys as it requires, each the key
-  of an account that was passed and signed. `unapproved_of_few` is the converse
-  the theorems above need: short of that, the multisig has not approved.
+  approves only if at least as many distinct registered keys as it requires belong
+  to accounts that were passed and signed.
 
-- `route_refused` ([`General.lean`](LeanToken/Proofs/General.lean)): the same on the
-  general path, for whichever instruction a request names. The dispatch, given a
-  table of accounts, asks for the verdict on the account where that instruction
-  keeps its authority; when the verdict is an error the request is refused, having
-  written nothing, inside a `Batch` or not. `refuses_unsigned` and `refuses_few`
-  say when the verdict is one: for an ordinary account that did not sign, and for
-  a multisig short of signers among the accounts that follow it.
+**Not proved.** The outcome of the other fifteen instructions and of the unusual
+shapes (multisig, extra accounts, an account in two roles, `Batch`); that a
+delegate's payment leaves balances and supply alone; conservation for a delegate
+or wrapped SOL; and that enough multisig signers are always enough. These are
+covered by the differential scenarios only.
 
-- `tabulate_fills` ([`Table.lean`](LeanToken/Proofs/Table.lean)): the table the
-  general path builds on the stack holds the accounts of the input, each
-  duplicate resolved to the account it names, and nothing outside the table is
-  written. `processGeneral_refused` follows: on any input of up to 255 accounts,
-  the general path refuses an instruction whose authority is an ordinary account
-  that did not sign, having written nothing outside that table.
-- `processGeneral_batch_refused`: the same for the first instruction of a `Batch`,
-  which also writes the eight bytes that frame that instruction's data.
-  `Batch.run_first_refused` is the step of the loop it rests on.
-- **`entrypoint_unsigned`** ([`Entry.lean`](LeanToken/Proofs/Entry.lean)): from the
-  entrypoint itself, on any input of up to 255 accounts, an instruction whose
-  authority is an ordinary account that did not sign is refused, having written
-  nothing outside the stack. This holds for every instruction that has an authority
-  and every shape of its accounts: two, three, four or more, duplicates included.
-  Every inline path the entrypoint takes for a common shape is shown to need the
-  authority's signature, so such an input falls through them all to the general
-  path.
+**Assumptions.**
 
-These theorems assume the input as the runtime lays it out: the stack below it, a
-duplicate entry naming an earlier account, and, for a `Batch`, the accounts an
-instruction reads lying before the data of the batch. They use `bv_decide` for the
-arithmetic of addresses.
-
-The proofs show that everything such an instruction does before it asks for the
-approval only reads, and that the two loops which tally a multisig's signers keep
-a true count. What is not proved: `Batch` from the entrypoint, and an instruction
-after the first in a `Batch`, whose state the instructions before it may have
-changed; a multisig authority from the entrypoint; and the other direction for a
-multisig, that enough signers are always enough.
-
-Where a delegate pays, the outcome describes the state after its payment by what
-the instruction then reads from it. That this payment leaves balances, supply and
-lamports alone, which are elsewhere in the accounts, is not proved yet; nor is
-conservation for a delegate or for wrapped SOL.
-
-Nothing else is proved: not the other fifteen instructions, and no other shape of
-input: an account in two roles, a multisig, an unsigned authority, extra accounts,
-`Batch`. Those are covered by the differential scenarios only.
-
-### Assumptions
-
-- The theorems are about the Lean definitions under `lean-svm`'s machine model.
-  That `lean-svm` compiles them faithfully to sBPF is assumed, not proved here.
-- The Solana runtime rejects writes to accounts the program does not own.
-  The program relies on this exactly as `p-token` does.
-- Every `entrypoint_usual`, `entrypoint_refused` and `process_unapproved` depends on
-  Lean's three standard axioms only. `verdict_multisig` also uses `bv_decide`, for
-  the arithmetic of the word it tallies signers in. The three theorems about natural numbers also inherit the
-  `bv_decide` axioms, their own and those of `lean-svm`'s memory lemmas, which trust
-  Lean's compiled SAT-certificate checker.
+- That `lean-svm` compiles the Lean definitions faithfully to sBPF.
+- That the runtime lays out the input as it does: the stack below it, each entry
+  after the one before, a duplicate naming an earlier account; and that it rejects
+  writes to accounts the program does not own, as `p-token` relies on too.
+- The proofs use Lean's three standard axioms, plus `bv_decide` for address
+  arithmetic, which trusts Lean's compiled SAT-certificate checker.
 
 ## Layout
 

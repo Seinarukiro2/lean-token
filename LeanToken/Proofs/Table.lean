@@ -32,11 +32,13 @@ def accountOf (s : SvmState) (input : Ptr) (k : Nat) : AccountView :=
 termination_by k
 
 /-- An input of `n` accounts, as the runtime serializes it: a duplicate entry names
-    an earlier account, and every entry lies above `hi`, the top of the stack. -/
+    an earlier account, every entry lies above `hi`, the top of the stack, and each
+    begins after the one before. -/
 structure Serialized (s : SvmState) (input : Ptr) (n : Nat) (hi : UInt64) : Prop where
-  earlier : ∀ k < n, s.readU8 (entryAt s input k) ≠ ABI.nonDupMarker →
+  earlier   : ∀ k < n, s.readU8 (entryAt s input k) ≠ ABI.nonDupMarker →
     (s.readU8 (entryAt s input k)).toNat < k
-  above   : ∀ k ≤ n, Above hi (entryAt s input k)
+  above     : ∀ k ≤ n, Above hi (entryAt s input k)
+  ascending : ∀ k < n, entryAt s input k < entryAt s input (k + 1)
 
 theorem accountOf_entry (s : SvmState) (input : Ptr) (n : Nat) (hi : UInt64)
     (h : Serialized s input n hi) :
@@ -180,6 +182,55 @@ theorem tabulate_fills (s : SvmState) (input table : Ptr) (n : Nat)
       simp only [hmore, ↓reduceIte, hpred, slotAt_succ]
       exact ih (j + 1) _ (by omega) (by omega) hspared₁ hslots₁
 
+/-- The accounts after the `index`th: the candidate signers of a multisig
+    authority there. -/
+def accountsAfter (s : SvmState) (input : Ptr) (n : Nat) (index : UInt64) : List AccountView :=
+  (List.range' (index.toNat + 1) (n - (index.toNat + 1))).map (accountOf s input)
+
+theorem accountsAfter_above {s : SvmState} {input : Ptr} {n : Nat} {hi : UInt64}
+    (hser : Serialized s input n hi) (index : UInt64) :
+    ∀ c ∈ accountsAfter s input n index, Above hi c := by
+  intro c hc
+  simp only [accountsAfter, List.mem_map, List.mem_range'] at hc
+  obtain ⟨j, ⟨k, hk, rfl⟩, rfl⟩ := hc
+  exact accountOf_above s input n hi hser _ (by omega)
+
+theorem mem_accountsAfter (s : SvmState) (input : Ptr) (n : Nat) (index : UInt64) (j : Nat)
+    (h1 : index.toNat < j) (h2 : j < n) : accountOf s input j ∈ accountsAfter s input n index := by
+  simp only [accountsAfter, List.mem_map, List.mem_range']
+  exact ⟨j, ⟨j - (index.toNat + 1), by omega, by omega⟩, rfl⟩
+
+/-- Candidates read from consecutive slots of a table are the accounts in them. -/
+theorem candidates_slots (t : SvmState) (table : Ptr) (f : Nat → AccountView) (n : Nat)
+    (hslots : ∀ k < n, t.readU64 (slotAt table k) = f k) :
+    ∀ m j, j + m ≤ n → Authority.candidates t (slotAt table j) m = (List.range' j m).map f := by
+  intro m
+  induction m with
+  | zero => intro j _; rfl
+  | succ m ih =>
+    intro j hj
+    rw [Authority.candidates, slotAt_succ, ih (j + 1) (by omega), hslots j (by omega)]
+    simp [List.range'_succ]
+
+/-- The candidates of the verdict on the `index`th slot of a table of `n` accounts
+    are the accounts after it. -/
+theorem candidates_after (s t : SvmState) (input table : Ptr) (n : Nat) (index : UInt64)
+    (hn : n ≤ 255) (hin : index.toNat < n) (hsmall : index ≤ 3)
+    (hslots : ∀ k < n, t.readU64 (slotAt table k) = accountOf s input k) :
+    Authority.candidates t (table + (index + 1) * 8) (UInt64.ofNat n - (index + 1)).toNat =
+      accountsAfter s input n index := by
+  have h1 : (index + 1).toNat = index.toNat + 1 := by
+    rw [UInt64.toNat_add]; simp only [UInt64.toNat_one]
+    have : index.toNat ≤ 3 := by rw [UInt64.le_iff_toNat_le] at hsmall; exact hsmall
+    omega
+  have h2 : (UInt64.ofNat n - (index + 1)).toNat = n - (index.toNat + 1) := by
+    rw [UInt64.toNat_sub_of_le, toNat_ofNat_small hn, h1]
+    rw [UInt64.le_iff_toNat_le, toNat_ofNat_small hn, h1]; omega
+  have hslot : table + (index + 1) * 8 = slotAt table (index.toNat + 1) := by
+    unfold slotAt; rw [← h1, UInt64.ofNat_toNat, UInt64.mul_comm]
+  rw [hslot, h2, candidates_slots t table _ n hslots _ _ (by omega)]
+  rfl
+
 /-! ## The general path -/
 
 /-- The general path writes the table and serves the request it describes: the
@@ -234,8 +285,8 @@ theorem processGeneral_serves (input : Ptr) (s : SvmState) (n : Nat)
   rfl
 
 /-- On any input the runtime serializes, of up to 255 accounts, the general path
-    refuses an instruction whose authority is an ordinary account that did not
-    sign, having written nothing outside its table on the stack. -/
+    refuses an instruction whose authority has not approved, of the accounts after
+    it, having written nothing outside its table on the stack. -/
 theorem processGeneral_refused (input : Ptr) (s : SvmState) (index : UInt64)
     (hsp : 2040 ≤ s.stackSp) (hstack : s.stackSp ≤ 0xFFFFFFFFFFFF0000)
     (hinput : Above s.stackSp input)
@@ -244,25 +295,27 @@ theorem processGeneral_refused (input : Ptr) (s : SvmState) (index : UInt64)
     (hindex : authorityIndex
       (s.readU8 (entryAt s input (s.readU64 input).toNat + 8)) = some index)
     (hin : index.toNat < (s.readU64 input).toNat)
-    (hsize : s.readU64 (accountOf s input index.toNat + ABI.accDataLenOffset) ≠ Multisig.size)
-    (hunsigned : s.readU8 (accountOf s input index.toNat + ABI.accIsSignerOffset) = 0)
+    (hun : Unendorsed s (accountOf s input index.toNat)
+      (accountsAfter s input (s.readU64 input).toNat index))
     (howned : actsOnOwnerless (s.readU8 (entryAt s input (s.readU64 input).toNat + 8)) →
       ¬ Ownerless (accountOf s input 0) s) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (processGeneral input s) s := by
-  generalize hn : (s.readU64 input).toNat = n at hcount hser hindex hin howned
+  generalize hn : (s.readU64 input).toNat = n at hcount hser hindex hin hun howned
   obtain ⟨t, hspared, hslots, heq⟩ :=
     processGeneral_serves input s n hsp hstack hinput hn hcount hser
   rw [heq]
   have hslot (i : UInt64) : s.stackSp - 2040 + i * 8 = slotAt (s.stackSp - 2040) i.toNat := by
     unfold slotAt; rw [UInt64.ofNat_toNat, UInt64.mul_comm]
   have hacc := accountOf_above s input n _ hser
+  have hsmall : index ≤ 3 := by rcases authorityIndex_cases hindex with rfl | rfl | rfl <;> decide
+  have hcand := candidates_after s t input (s.stackSp - 2040) n index hcount.2 hin hsmall hslots
   refine serve_table_refused _ s t (s.stackSp - 2040) s.stackSp index hspared
-    (hser.above n (Nat.le_refl n)) hindex ?_ ?_ ?_ ?_ ?_
+    (hser.above n (Nat.le_refl n)) hindex ?_ _ (accountsAfter_above hser index)
+    (fun c hc => by rw [hcand] at hc; exact hc) ?_ ?_ ?_
   all_goals simp only [Request.accountAt, hslot, hslots _ hin,
     hslots 0 (by omega), show (0 : UInt64).toNat = 0 from rfl]
   · exact hacc _ hin
-  · exact hsize
-  · exact hunsigned
+  · exact hun
   · exact hacc 0 (by omega)
   · exact howned
 
@@ -311,111 +364,49 @@ theorem run_first_refused (stop accountsStop accounts cursor : Ptr) (t : SvmStat
   | ok _ _ => exact h.elim
   | err _ u => exact Or.inr h
 
+/-- The batch packed from `cursor` on, on the accounts from `accounts` on, in the
+    state `t`, gets to the instruction packed at `cursor'`, on the accounts from
+    `accounts'` on, in the state `t'`: every instruction before it ran. -/
+inductive Reaches (stop accountsStop : Ptr) :
+    Ptr → Ptr → SvmState → Ptr → Ptr → SvmState → Prop
+  | here (accounts cursor : Ptr) (t : SvmState) :
+      Reaches stop accountsStop accounts cursor t accounts cursor t
+  | next {accounts cursor : Ptr} {t t₁ : SvmState} {accounts' cursor' : Ptr} {t' : SvmState}
+      (hlen : stop - cursor ≥ headerSize)
+      (hsize : ¬ stop - cursor < (t.readU8 (cursor + 1)).toUInt64 + headerSize)
+      (hdata : (t.readU8 (cursor + 1)).toUInt64 ≠ 0)
+      (hrest : accounts + (t.readU8 cursor).toUInt64 * 8 ≤ accountsStop)
+      (hstep : step (firstRequest stop accounts cursor t) (firstState cursor t) = .ok () t₁)
+      (hmore : cursor + ((t.readU8 (cursor + 1)).toUInt64 + headerSize) ≠ stop)
+      (h : Reaches stop accountsStop (accounts + (t.readU8 cursor).toUInt64 * 8)
+        (cursor + ((t.readU8 (cursor + 1)).toUInt64 + headerSize)) t₁ accounts' cursor' t') :
+      Reaches stop accountsStop accounts cursor t accounts' cursor' t'
+
+/-- A batch fails if an instruction it gets to is refused. -/
+theorem run_reaches_refused {stop accountsStop accounts cursor : Ptr} {t : SvmState}
+    {accounts' cursor' : Ptr} {t' : SvmState}
+    (hr : Reaches stop accountsStop accounts cursor t accounts' cursor' t')
+    (h : Refused (step (firstRequest stop accounts' cursor' t') (firstState cursor' t'))
+      (firstState cursor' t')) :
+    ∃ e u, run stop accountsStop accounts cursor t = .err e u := by
+  induction hr with
+  | here a c t =>
+    have hrun := run_first_refused stop accountsStop a c t h
+    generalize run stop accountsStop a c t = res at hrun ⊢
+    cases res with
+    | ok _ _ => exact hrun.elim
+    | err e u => exact ⟨e, u, rfl⟩
+  | next hlen hsize hdata hrest hstep hmore _ ih =>
+    obtain ⟨e, u, hu⟩ := ih h
+    refine ⟨e, u, ?_⟩
+    unfold firstRequest firstState at hstep
+    rw [run]
+    simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, loadU8, storeU64, rawLoadU8,
+      UInt64.add_zero]
+    simp only [hlen, hsize, hdata, hrest, decide_true, ↓reduceIte, dite_false, SolanaM.pure,
+      SolanaM.bind, rawStoreU64, bne_iff_ne, ne_eq, not_false_eq_true, hstep, beq_iff_eq, hmore,
+      hu]
+
 end Batch
-
-/-- On the general path, a `Batch` whose first instruction's authority is an ordinary
-    account that did not sign is refused. It writes nothing outside its table on the
-    stack, except the eight bytes that frame that instruction's data. The accounts
-    the instruction reads lie before the data of the batch, as the runtime lays them
-    out. -/
-theorem processGeneral_batch_refused (input : Ptr) (s : SvmState) (n : Nat) (index : UInt64)
-    (hsp : 2040 ≤ s.stackSp) (hstack : s.stackSp ≤ 0xFFFFFFFFFFFF0000)
-    (hinput : Above s.stackSp input) (hn : (s.readU64 input).toNat = n)
-    (hcount : 1 ≤ n ∧ n ≤ 255) (hser : Serialized s input n s.stackSp)
-    (hbatch : s.readU8 (entryAt s input n + 8) = Batch.discriminator)
-    (hindex : authorityIndex (s.readU8 (entryAt s input n + 11)) = some index)
-    (hin : index.toNat < n)
-    (hsize : s.readU64 (accountOf s input index.toNat + ABI.accDataLenOffset) ≠ Multisig.size)
-    (hunsigned : s.readU8 (accountOf s input index.toNat + ABI.accIsSignerOffset) = 0)
-    (hauthBelow : accountOf s input index.toNat + 0x100 ≤ entryAt s input n)
-    (hfirstBelow : accountOf s input 0 + 0x100 ≤ entryAt s input n)
-    (howned : actsOnOwnerless (s.readU8 (entryAt s input n + 11)) →
-      ¬ Ownerless (accountOf s input 0) s) :
-    match processGeneral input s with
-    | .ok _ _ => False
-    | .err _ u => ∀ a, (a < s.stackSp - 2040 ∨ s.stackSp ≤ a) →
-        (a < entryAt s input n + 3 ∨ entryAt s input n + 11 ≤ a) → u.mem a = s.mem a := by
-  obtain ⟨t, hspared, hslots, heq⟩ :=
-    processGeneral_serves input s n hsp hstack hinput hn hcount hser
-  rw [heq]
-  obtain ⟨hixlo, hixno⟩ := hser.above n (Nat.le_refl n)
-  obtain ⟨hauthlo, hauthno⟩ := accountOf_above s input n _ hser _ hin
-  obtain ⟨hfirstlo, hfirstno⟩ := accountOf_above s input n _ hser 0 (by omega)
-  generalize hix : entryAt s input n = ix at *
-  generalize hauth : accountOf s input index.toNat = auth at *
-  generalize hfirst : accountOf s input 0 = first at *
-  generalize htb : s.stackSp - 2040 = table at *
-  have hslot (i : UInt64) : table + i * 8 = slotAt table i.toNat := by
-    unfold slotAt; rw [UInt64.ofNat_toNat, UInt64.mul_comm]
-  -- The batch's own discriminator reads the same.
-  have hdisc : t.readU8 (ix + 8) = Batch.discriminator := by
-    rw [readU8_spared hspared _ (by bv_decide)]; exact hbatch
-  unfold serve Request.requireData
-  simp only [Bind.bind, SolanaM.bind, SolanaM.require, loadU64, loadU8, rawLoadU64, rawLoadU8,
-    UInt64.add_zero]
-  by_cases hlen : t.readU64 ix ≥ 1
-  rotate_left
-  · simp only [hlen, decide_false, Bool.false_eq_true, ↓reduceIte, SolanaM.fail]
-    intro a ha _; exact hspared a ha
-  simp only [hlen, decide_true, ↓reduceIte, SolanaM.pure, hdisc, beq_self_eq_true]
-  -- The first instruction: its request, and the state it is served in.
-  have hhead : Batch.headerSize = 2 := rfl
-  have hw : ix + 9 + Batch.headerSize - 8 = ix + 3 := by rw [hhead]; bv_decide
-  have hfirstSpared : Spared (ix + 3) (ix + 3 + 8) t (Batch.firstState (ix + 9) t) := by
-    unfold Batch.firstState; rw [hw]
-    exact Spared.writeU64 _ _ _ (by bv_decide) (by bv_decide) (by bv_decide)
-  have hidx : index ≤ 3 := by
-    rcases authorityIndex_cases hindex with rfl | rfl | rfl <;> decide
-  have hsize' : t.readU64 (auth + ABI.accDataLenOffset) = s.readU64 (auth + ABI.accDataLenOffset) :=
-    readU64_spared hspared _ (by bv_decide) (by bv_decide)
-  have hsigner' :
-      t.readU8 (auth + ABI.accIsSignerOffset) = s.readU8 (auth + ABI.accIsSignerOffset) :=
-    readU8_spared hspared _ (by bv_decide)
-  have hslotAuth : t.readU64 (table + index * 8) = auth := by
-    rw [hslot, hslots _ hin, hauth]
-  have hslotFirst : t.readU64 (table + 0 * 8) = first := by
-    rw [hslot, show (0 : UInt64).toNat = 0 from rfl, hslots 0 (by omega), hfirst]
-  have hrefused : Refused (Batch.step (Batch.firstRequest (ix + t.readU64 ix + 8) table (ix + 9) t)
-      (Batch.firstState (ix + 9) t)) (Batch.firstState (ix + 9) t) := by
-    have hd : (Batch.firstState (ix + 9) t).readU8 (ix + 11) = s.readU8 (ix + 11) := by
-      rw [readU8_spared hfirstSpared (ix + 11) (by bv_decide),
-        readU8_spared hspared (ix + 11) (by bv_decide)]
-    have hrix : (Batch.firstRequest (ix + t.readU64 ix + 8) table (ix + 9) t).ix + 8 = ix + 11 := by
-      unfold Batch.firstRequest; dsimp only; rw [hw]; bv_decide
-    have hacc : (Batch.firstRequest (ix + t.readU64 ix + 8) table (ix + 9) t).accountAt
-        (Batch.firstState (ix + 9) t) index = auth := by
-      unfold Request.accountAt Batch.firstRequest; dsimp only
-      rw [readU64_spared_below hfirstSpared (table + index * 8) (by bv_decide) (by bv_decide),
-        hslotAuth]
-    have hacc0 : (Batch.firstRequest (ix + t.readU64 ix + 8) table (ix + 9) t).accountAt
-        (Batch.firstState (ix + 9) t) 0 = first := by
-      unfold Request.accountAt Batch.firstRequest; dsimp only
-      rw [readU64_spared_below hfirstSpared (table + 0 * 8) (by bv_decide) (by bv_decide),
-        hslotFirst]
-    apply Batch.step_refused _ _ index
-    · rw [hrix, hd]; exact hindex
-    · apply Request.refuses_unsigned
-      · rw [hacc, readU64_spared_below hfirstSpared (auth + ABI.accDataLenOffset) (by bv_decide)
-          (by bv_decide), hsize']
-        exact hsize
-      · rw [hacc, readU8_spared_below hfirstSpared (auth + ABI.accIsSignerOffset) (by bv_decide),
-          hsigner']
-        exact hunsigned
-    · rw [hrix, hd, hacc0, ownerless_spared_below hfirstSpared first (by bv_decide) hfirstno,
-        ownerless_spared hspared first ⟨hfirstlo, hfirstno⟩]
-      exact howned
-  have hrun := Batch.run_first_refused (ix + t.readU64 ix + 8) (table + UInt64.ofNat n * 8) table
-    (ix + 9) t hrefused
-  generalize Batch.run (ix + t.readU64 ix + 8) (table + UInt64.ofNat n * 8) table (ix + 9) t = res
-    at hrun ⊢
-  cases res with
-  | ok _ _ => exact hrun.elim
-  | err _ u =>
-    intro a ha hout
-    rcases hrun with rfl | rfl
-    · exact hspared a ha
-    · rw [hfirstSpared a (by rcases hout with h | h; left; exact h; right; bv_decide)]
-      exact hspared a ha
-
 
 end LeanToken

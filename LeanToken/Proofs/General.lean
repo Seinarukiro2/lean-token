@@ -391,6 +391,33 @@ theorem processUnwrapLamports_refused (r : Request) (nested : Bool) (t : SvmStat
   simp only [Bind.bind, Pure.pure, bind_assoc, pure_bind]
   refuse
 
+/-- An authority whose verdict is an error, and that is not a multisig, did not
+    sign. -/
+theorem Request.unsigned_of_refuses {r : Request} {t : SvmState} {index : UInt64}
+    (h : r.Refuses t index)
+    (hsize : t.readU64 (t.readU64 (r.accounts + index * 8) + ABI.accDataLenOffset) ≠ Multisig.size) :
+    t.readU8 (t.readU64 (r.accounts + index * 8) + ABI.accIsSignerOffset) = 0 := by
+  obtain ⟨v, hv, hne⟩ := h
+  unfold Request.verdict Request.account at hv
+  by_cases hs : t.readU8 (t.readU64 (r.accounts + index * 8) + ABI.accIsSignerOffset) = 0
+  · exact hs
+  · simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64,
+      AccountView.dataLen, AccountView.isSigner, rawLoadU8, hsize, hs] at hv
+    exact absurd hv.symm hne
+
+/-- `WithdrawExcessLamports`. -/
+theorem processWithdrawExcessLamports_refused (r : Request) (nested : Bool) (t : SvmState)
+    (h : r.Refuses t 2) : Refused (processWithdrawExcessLamports r nested t) t := by
+  have hsig := Request.unsigned_of_refuses h
+  obtain ⟨v, hv, hne⟩ := h
+  unfold processWithdrawExcessLamports withdrawExcessLamports Request.three
+  try unfold Request.requireOwned
+  unfold Request.requireAccounts Request.account
+  try unfold requireOwnedByProgram
+  simp only [Bind.bind, Pure.pure, bind_assoc, pure_bind]
+  refuse
+  all_goals exact WithdrawExcessLamports.process_unapproved _ t hne hsig
+
 /-! ## The dispatch -/
 
 /-- Where the authority of an instruction is among its accounts, if it has one
@@ -410,6 +437,7 @@ def authorityIndex (discriminator : UInt8) : Option UInt64 :=
   else if discriminator = MintTo.checkedDiscriminator then some 2
   else if discriminator = Burn.checkedDiscriminator then some 2
   else if discriminator = UnwrapLamports.discriminator then some 2
+  else if discriminator = WithdrawExcessLamports.discriminator then some 2
   else none
 
 /-- The instruction lets anybody act on an ownerless account: burn from it, or
@@ -518,7 +546,13 @@ theorem route_refused (r : Request) (nested : Bool) (t : SvmState) (index : UInt
     cases hi
     cases nested <;> simp +decide only [↓reduceIte] <;> first
       | exact processUnwrapLamports_refused r _ t h
-  simp [authorityIndex, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13] at hindex
+  by_cases h14 : d = WithdrawExcessLamports.discriminator
+  · subst h14
+    have hi : some index = some (2 : UInt64) := hindex.symm.trans (by decide)
+    cases hi
+    cases nested <;> simp +decide only [↓reduceIte] <;> first
+      | exact processWithdrawExcessLamports_refused r _ t h
+  simp [authorityIndex, h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14] at hindex
 
 /-- The same for a request that is not part of a batch, and for one that is. -/
 theorem dispatch_refused (r : Request) (t : SvmState) (index : UInt64)

@@ -335,4 +335,46 @@ theorem UnwrapLamports.process_unapproved (ctx : UnwrapLamports.Context) (s : Sv
   simp only [Bind.bind, Pure.pure]
   refuse
 
+/-- Withdrawing excess lamports, when the authority has not approved, is refused,
+    having written nothing. A mint without an authority withdraws as itself, and
+    there the authority's own signature is asked for, which an account that is not
+    a multisig and has not approved lacks. -/
+theorem WithdrawExcessLamports.process_unapproved (ctx : WithdrawExcessLamports.Context)
+    (s : SvmState) (h : Unapproved ctx.authority ctx.verdict s)
+    (hsig : s.readU64 (ctx.authority + ABI.accDataLenOffset) ≠ Layout.Multisig.size →
+      s.readU8 (ctx.authority + ABI.accIsSignerOffset) = 0) :
+    Refused (WithdrawExcessLamports.process ctx s) s := by
+  unfold WithdrawExcessLamports.process
+  simp only [Bind.bind]
+  refine refused_after (s := s) (a := s.readU64 (ctx.source + ABI.accDataLenOffset)) rfl ?_
+  -- Everything after the authorization is past a refusal.
+  refine refused_then ?_
+  unfold WithdrawExcessLamports.authorize
+  simp only [Bind.bind]
+  by_cases htoken : s.readU64 (ctx.source + ABI.accDataLenOffset) = Layout.TokenAccount.size
+  · simp only [htoken, beq_self_eq_true, ↓reduceIte]
+    refuse
+  by_cases hmint : s.readU64 (ctx.source + ABI.accDataLenOffset) = Layout.Mint.size
+  · simp only [hmint, beq_self_eq_true, beq_iff_eq, ↓reduceIte,
+      show Layout.Mint.size ≠ Layout.TokenAccount.size by decide]
+    refine refused_bind (by kept) (fun _ => ?_)
+    refine refused_after (a := s.readU8 (fieldPtr ctx.source Layout.Mint.authorityTag + 0)) rfl ?_
+    by_cases htag : s.readU8 (fieldPtr ctx.source Layout.Mint.authorityTag + 0) = 1
+    · simp only [htag, ↓reduceIte]
+      refuse
+    simp only [htag, ↓reduceIte]
+    by_cases hsame : ctx.source = ctx.authority
+    · have hsigned : s.readU8 (ctx.authority + ABI.accIsSignerOffset) = 0 := by
+        apply hsig; rw [← hsame, hmint]; decide
+      unfold SolanaM.require
+      simp only [hsame, beq_self_eq_true, ↓reduceIte, SolanaM.bind, SolanaM.pure,
+        AccountView.isSigner, rawLoadU8, hsigned, bne_self_eq_false, Bool.false_eq_true,
+        Bind.bind, Pure.pure]
+      rfl
+    · unfold SolanaM.require
+      simp only [beq_iff_eq, hsame, ↓reduceIte, SolanaM.bind, SolanaM.fail]
+      rfl
+  · simp only [htoken, hmint, beq_iff_eq, ↓reduceIte]
+    refuse
+
 end LeanToken
