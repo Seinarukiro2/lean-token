@@ -89,10 +89,15 @@ the entrypoint does with every input: the error it fails with, in the order
 `CloseAccount`. On top of that:
 
 - a refused `Transfer` writes nothing (`entrypoint_refused`);
-- a `Transfer` by the owner preserves the sum of the two balances
-  (`entrypoint_plain_conserves`);
-- `MintTo` and `Burn` move the supply by exactly what the balance moves
-  (`entrypoint_usual_mints`, `entrypoint_usual_burns`).
+- a `Transfer` or `TransferChecked` that succeeds, by the owner or a delegate,
+  with wrapped SOL or without, preserves the sum of the two balances and the sum
+  of the two accounts' lamports (`entrypoint_usual_conserves`,
+  `entrypoint_usual_checked_conserves`, in
+  [`Conservation.lean`](LeanToken/Proofs/Conservation.lean));
+- `MintTo` and `Burn` move the supply by exactly what the balance moves, whoever
+  authorized the burn (`entrypoint_usual_mints`, `entrypoint_usual_burns`).
+  Charging a delegate's allowance touches neither balances, supply nor lamports
+  (`spent_reads`).
 
 **No approval, no write.** The converse holds for every input, not only the usual
 shape:
@@ -113,9 +118,8 @@ shape:
   of its keys was passed unsigned.
 
 **Not proved.** The outcome of the other fifteen instructions and of the unusual
-shapes (multisig, extra accounts, an account in two roles, `Batch`); that a
-delegate's payment leaves balances and supply alone; and conservation for a
-delegate or wrapped SOL. These are covered by the differential scenarios only.
+shapes (multisig, extra accounts, an account in two roles, `Batch`). These are
+covered by the differential scenarios only.
 
 **Assumptions.**
 

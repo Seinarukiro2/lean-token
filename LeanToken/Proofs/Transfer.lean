@@ -168,28 +168,6 @@ theorem entrypoint_plain (input : Ptr) (s : SvmState) (h : Plain input s) :
     beq_self_eq_true, ite_true, parseFrame_eq, h.frame]
   exact process_plain input s h
 
-/-- A plain transfer preserves the sum of the two balances as natural numbers.
-    `hin` rules out an input buffer that wraps around the address space. -/
-theorem entrypoint_plain_conserves (input : Ptr) (s s' : SvmState)
-    (hin : input ≤ 0xFFFFFFFFFFFF0000) (hp : Plain input s)
-    (h : entrypoint input s = .ok () s') :
-    (balance (source input) s').toNat + (balance (destination input) s').toNat =
-      (balance (source input) s).toNat + (balance (destination input) s).toNat := by
-  rw [entrypoint_plain input s hp] at h
-  injection h with _ hs
-  subst hs
-  have hsrc : balance (source input) (applied input s) =
-      balance (source input) s - amount input s := by
-    unfold applied balance balancePtr fieldPtr Spec.source Spec.destination
-    rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (by right; bv_decide) (by bv_decide)
-      (by bv_decide), SvmState.readU64_writeU64_same]
-  have hdst : balance (destination input) (applied input s) =
-      balance (destination input) s + amount input s := by
-    unfold applied balance
-    rw [SvmState.readU64_writeU64_same]
-  rw [hsrc, hdst]
-  exact toNat_sub_add_conserve _ _ _ hp.covered hp.noOverflow
-
 end LeanToken.Transfer
 
 /-- info: 'LeanToken.Transfer.entrypoint_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/

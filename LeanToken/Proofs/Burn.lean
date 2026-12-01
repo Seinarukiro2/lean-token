@@ -292,61 +292,6 @@ theorem toNat_sub_of_not_le (x a : UInt64) (h : ¬ x ≤ x - a) :
   have := x.toNat_lt; have := a.toNat_lt
   omega
 
-/-- A `Burn` or a `BurnChecked` in the usual shape that succeeds, and that no delegate
-    paid for, takes
-    the amount off the supply and off the source balance, as natural numbers:
-    neither wraps around, and so the supply keeps pace with the tokens in existence.
-    `hin` rules out an input buffer that wraps around the address space. -/
-theorem entrypoint_usual_burns (checked : Bool) (input : Ptr) (s s' : SvmState)
-    (hin : input ≤ 0xFFFFFFFFFFFF0000) (h : Usual checked input s)
-    (hpaid : ¬ (¬ Ownerless (source input) s ∧ ByDelegate input s))
-    (hok : entrypoint input s = .ok () s') :
-    (s'.readU64 (supplyPtr input s)).toNat + (amount input s).toNat = (supply input s).toNat ∧
-    (s'.readU64 (balancePtr input)).toNat + (amount input s).toNat =
-      (balance input s).toNat := by
-  rw [entrypoint_usual checked input s h] at hok
-  unfold outcome at hok
-  cases hr : refusal (stated checked input s) input s with
-  | some e => simp [hr] at hok
-  | none =>
-    obtain ⟨hsize, hcov⟩ := source_of_not_refused _ input s hr
-    have hcharged : charged input s = s := by unfold charged; simp only [hpaid, ↓reduceIte]
-    simp only [hr, hcharged, settled] at hok
-    by_cases hwrap :
-        s.readU64 (supplyPtr input s) ≤ s.readU64 (supplyPtr input s) - amount input s
-    · by_cases hzero : amount input s = 0
-      · have hs : s' = s := by
-          simp only [hwrap, ↓reduceIte] at hok
-          simp only [hzero, ↓reduceIte, ne_eq, not_true_eq_false] at hok
-          repeat' (split at hok)
-          all_goals first
-            | contradiction
-            | (injection hok with _ hs; exact hs.symm)
-        subst hs
-        simp [supply, balance, hzero]
-      · simp [hwrap, hzero] at hok
-    · simp only [hwrap, ↓reduceIte] at hok
-      injection hok with _ hs
-      subst hs
-      have hsupply : ((s.writeU64 (balancePtr input) (balance input s - amount input s)).writeU64
-            (supplyPtr input s) (s.readU64 (supplyPtr input s) - amount input s)).readU64
-              (supplyPtr input s) = supply input s - amount input s := by
-        rw [SvmState.readU64_writeU64_same]; rfl
-      have hbalance : ((s.writeU64 (balancePtr input) (balance input s - amount input s)).writeU64
-            (supplyPtr input s) (s.readU64 (supplyPtr input s) - amount input s)).readU64
-              (balancePtr input) = balance input s - amount input s := by
-        unfold balancePtr supplyPtr Spec.mint Three.second fieldPtr Spec.source Three.first
-          Input.firstAccount accountStride
-        unfold Spec.source Three.first Input.firstAccount at hsize
-        rw [hsize]
-        rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (by right; bv_decide) (by bv_decide)
-          (by bv_decide), SvmState.readU64_writeU64_same]
-      rw [hsupply, hbalance]
-      refine ⟨toNat_sub_of_not_le _ _ hwrap, ?_⟩
-      rw [UInt64.toNat_sub_of_le _ _ hcov]
-      have := UInt64.le_iff_toNat_le.mp hcov
-      omega
-
 end LeanToken.Burn
 
 /-- info: 'LeanToken.Burn.entrypoint_usual' depends on axioms: [propext, Classical.choice, Quot.sound] -/
