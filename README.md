@@ -106,15 +106,16 @@ shape:
 - **`entrypoint_batch_unapproved`**: in a `Batch`, an instruction whose authority has
   not approved, in the state the instructions before it left, fails the whole
   batch.
-- `verdict_multisig` ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig
-  approves only if at least as many distinct registered keys as it requires belong
-  to accounts that were passed and signed.
+- `verdict_multisig` and `verdict_enough`
+  ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
+  at least as many distinct registered keys as it requires belong to accounts that
+  were passed and signed; and it does approve then, provided no account holding one
+  of its keys was passed unsigned.
 
 **Not proved.** The outcome of the other fifteen instructions and of the unusual
 shapes (multisig, extra accounts, an account in two roles, `Batch`); that a
-delegate's payment leaves balances and supply alone; conservation for a delegate
-or wrapped SOL; and that enough multisig signers are always enough. These are
-covered by the differential scenarios only.
+delegate's payment leaves balances and supply alone; and conservation for a
+delegate or wrapped SOL. These are covered by the differential scenarios only.
 
 **Assumptions.**
 

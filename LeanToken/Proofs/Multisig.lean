@@ -317,4 +317,266 @@ theorem unapproved_of_few (authority : AccountView) (programId signers : Ptr)
   rw [hzero] at hv
   exact (verdict_multisig authority programId signers count s s hmultisig hv).2
 
+/-! ## Enough signers -/
+
+/-- The word `m` counts exactly the registered keys satisfying `S`: their bits are
+    set and no others among the first eleven, the flag is clear, and the count is
+    theirs. -/
+def Counts (S : Nat → Prop) (m : UInt64) : Prop :=
+  m &&& unsignedBit = 0 ∧ (∀ i < 11, (m &&& (1 <<< UInt64.ofNat i) ≠ 0 ↔ S i)) ∧
+  ∃ keys : List Nat, keys.Nodup ∧ (∀ i, i ∈ keys ↔ i < 11 ∧ S i) ∧ approvals m = keys.length
+
+theorem counts_zero : Counts (fun _ => False) 0 :=
+  ⟨by decide, fun i _ => by simp, [], List.nodup_nil, by simp, by decide⟩
+
+theorem Counts.congr {S S' : Nat → Prop} {m : UInt64} (h : Counts S m)
+    (hS : ∀ i < 11, (S i ↔ S' i)) : Counts S' m := by
+  obtain ⟨hflag, hbits, keys, hnodup, hkeys, hcount⟩ := h
+  refine ⟨hflag, fun i hi => (hbits i hi).trans (hS i hi), keys, hnodup, fun i => ?_, hcount⟩
+  rw [hkeys i]
+  exact ⟨fun ⟨hi, h⟩ => ⟨hi, (hS i hi).mp h⟩, fun ⟨hi, h⟩ => ⟨hi, (hS i hi).mpr h⟩⟩
+
+theorem ofNat_eq_iff {i : Nat} {j : UInt64} (hi : i < 11) : UInt64.ofNat i = j ↔ i = j.toNat := by
+  constructor
+  · rintro rfl; rw [UInt64.toNat_ofNat']; exact (Nat.mod_eq_of_lt (by omega)).symm
+  · rintro rfl; exact UInt64.ofNat_toNat
+
+/-- A registered key not yet counted is counted. -/
+theorem Counts.add {S : Nat → Prop} {m : UInt64} (h : Counts S m) (j : UInt64) (hj : j < 11)
+    (hnot : ¬ S j.toNat) : Counts (fun i => S i ∨ i = j.toNat) ((m ||| (1 <<< j)) + approval) := by
+  obtain ⟨hflag, hbits, keys, hnodup, hkeys, hcount⟩ := h
+  have hbound : approvals m ≤ 11 := by
+    rw [hcount]
+    have hsub : keys ⊆ List.range 11 := fun i hi => List.mem_range.mpr ((hkeys i).mp hi).1
+    simpa using hnodup.length_le_of_subset hsub
+  have hsmall : (m &&& tallyMask) >>> 32 < 100 := by
+    rw [UInt64.lt_iff_toNat_lt]
+    have : ((m &&& tallyMask) >>> 32).toNat ≤ 11 := hbound
+    have h100 : (100 : UInt64).toNat = 100 := rfl
+    omega
+  have hj' : j.toNat < 11 := UInt64.lt_iff_toNat_lt.mp hj
+  refine ⟨by bv_decide, fun i hi => ?_, j.toNat :: keys, ?_, fun i => ?_, ?_⟩
+  · have hk := ofNat_lt_eleven hi
+    have hstep : (((m ||| (1 <<< j)) + approval) &&& (1 <<< UInt64.ofNat i) ≠ 0) ↔
+        (m &&& (1 <<< UInt64.ofNat i) ≠ 0 ∨ UInt64.ofNat i = j) := by
+      generalize UInt64.ofNat i = k at hk ⊢
+      bv_decide
+    rw [hstep, hbits i hi, ofNat_eq_iff hi]
+  · exact List.nodup_cons.mpr ⟨fun hmem => hnot ((hkeys _).mp hmem).2, hnodup⟩
+  · rw [List.mem_cons, hkeys i]
+    constructor
+    · rintro (rfl | ⟨hi, hs⟩)
+      · exact ⟨hj', Or.inr rfl⟩
+      · exact ⟨hi, Or.inl hs⟩
+    · rintro ⟨hi, hs | rfl⟩
+      · exact Or.inr ⟨hi, hs⟩
+      · exact Or.inl rfl
+  · have hstep : (((m ||| (1 <<< j)) + approval) &&& tallyMask) >>> 32 =
+        ((m &&& tallyMask) >>> 32) + 1 := by bv_decide
+    unfold approvals at hcount ⊢
+    rw [hstep, UInt64.toNat_add, List.length_cons, ← hcount]
+    have hone : (1 : UInt64).toNat = 1 := rfl
+    have : ((m &&& tallyMask) >>> 32).toNat ≤ 11 := hbound
+    rw [hone, Nat.mod_eq_of_lt (by omega)]
+
+/-- Matching a candidate that signed, if it holds a registered key, counts exactly
+    the keys from the `j`th on that it holds. -/
+theorem matchSigner_counts (s : SvmState) (signer : AccountView) (slots : Ptr) (N : Nat)
+    (hN : N ≤ 11)
+    (hsigned : (∃ i < N, KeyEq s (slots + 32 * UInt64.ofNat i) (AccountView.keyPtr signer)) →
+      s.readU8 (signer + ABI.accIsSignerOffset) ≠ 0) :
+    ∀ (n : Nat) (count j matched : UInt64) (S : Nat → Prop), count.toNat = n →
+      j.toNat + n = N → Counts S matched →
+      ∃ m, matchSigner signer (slots + 32 * j) (1 <<< j) count matched s = .ok m s ∧
+        Counts (fun i => S i ∨ (j.toNat ≤ i ∧ i < N ∧
+          KeyEq s (slots + 32 * UInt64.ofNat i) (AccountView.keyPtr signer))) m := by
+  intro n
+  induction n with
+  | zero =>
+    intro count j matched S hcount hj hcounts
+    have hzero : count = 0 := UInt64.toNat_inj.mp (by rw [hcount]; rfl)
+    subst hzero
+    unfold matchSigner
+    refine ⟨matched, by simp [Pure.pure, SolanaM.pure], hcounts.congr fun i _ => ?_⟩
+    constructor
+    · exact Or.inl
+    · rintro (h | ⟨h1, h2, _⟩)
+      · exact h
+      · omega
+  | succ n ih =>
+    intro count j matched S hcount hj hcounts
+    obtain ⟨hne, hpred⟩ := toNat_pred hcount
+    have hjN : j.toNat < N := by omega
+    have hj11 : j < 11 := by
+      rw [UInt64.lt_iff_toNat_lt]; have : (11 : UInt64).toNat = 11 := rfl; omega
+    have hnext : (j + 1).toNat = j.toNat + 1 := by
+      rw [UInt64.toNat_add]; have : (1 : UInt64).toNat = 1 := rfl
+      rw [this, Nat.mod_eq_of_lt (by omega)]
+    have hslot : slots + 32 * j + ABI.pubkeySize = slots + 32 * (j + 1) := by
+      show slots + 32 * j + 32 = slots + 32 * (j + 1); bv_decide
+    have hbit : ((1 : UInt64) <<< j) <<< 1 = 1 <<< (j + 1) := by bv_decide
+    -- What the rest of the slots add, whatever this one did.
+    have hrest : ∀ (S' : Nat → Prop) m, Counts S' m →
+        (∀ i < 11, (S' i ∨ (j.toNat + 1 ≤ i ∧ i < N ∧
+          KeyEq s (slots + 32 * UInt64.ofNat i) (AccountView.keyPtr signer)) ↔
+          S i ∨ (j.toNat ≤ i ∧ i < N ∧
+          KeyEq s (slots + 32 * UInt64.ofNat i) (AccountView.keyPtr signer)))) →
+        ∃ m', matchSigner signer (slots + 32 * (j + 1)) (1 <<< (j + 1)) (count - 1) m s =
+          .ok m' s ∧ Counts (fun i => S i ∨ (j.toNat ≤ i ∧ i < N ∧
+            KeyEq s (slots + 32 * UInt64.ofNat i) (AccountView.keyPtr signer))) m' := by
+      intro S' m hm hS
+      obtain ⟨m', hm', hc⟩ := ih (count - 1) (j + 1) m S' hpred (by omega) hm
+      rw [hnext] at hc
+      exact ⟨m', hm', hc.congr hS⟩
+    have hkeyAt : KeyEq s (slots + 32 * j) (AccountView.keyPtr signer) ↔
+        KeyEq s (slots + 32 * UInt64.ofNat j.toNat) (AccountView.keyPtr signer) := by
+      rw [UInt64.ofNat_toNat]
+    unfold matchSigner
+    by_cases hkey : KeyEq s (slots + 32 * j) (AccountView.keyPtr signer)
+    · have hsig := hsigned ⟨j.toNat, hjN, hkeyAt.mp hkey⟩
+      by_cases hfree : matched &&& 1 <<< j = 0
+      · have hnot : ¬ S j.toNat := by
+          rw [← hcounts.2.1 j.toNat (by omega), UInt64.ofNat_toNat]; exact fun h => h hfree
+        simp [hne, Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, keyEq_eq,
+          AccountView.isSigner, rawLoadU8, hslot, hbit, hkey, hfree, hsig]
+        refine hrest _ _ (hcounts.add j hj11 hnot) fun i _ => ?_
+        by_cases hij : i = j.toNat
+        · subst hij
+          exact ⟨fun _ => Or.inr ⟨Nat.le_refl _, hjN, hkeyAt.mp hkey⟩,
+            fun _ => Or.inl (Or.inr rfl)⟩
+        · constructor
+          · rintro ((h | h) | ⟨h1, h2, h3⟩)
+            · exact Or.inl h
+            · exact absurd h hij
+            · exact Or.inr ⟨by omega, h2, h3⟩
+          · rintro (h | ⟨h1, h2, h3⟩)
+            · exact Or.inl (Or.inl h)
+            · exact Or.inr ⟨by omega, h2, h3⟩
+      · have hS : S j.toNat := by
+          rw [← hcounts.2.1 j.toNat (by omega), UInt64.ofNat_toNat]; exact hfree
+        simp [hne, Bind.bind, SolanaM.bind, keyEq_eq, hslot, hbit, hkey, hfree]
+        refine hrest _ _ hcounts fun i _ => ?_
+        by_cases hij : i = j.toNat
+        · subst hij; simp only [hS, true_or]
+        · constructor
+          · rintro (h | ⟨h1, h2, h3⟩)
+            · exact Or.inl h
+            · exact Or.inr ⟨by omega, h2, h3⟩
+          · rintro (h | ⟨h1, h2, h3⟩)
+            · exact Or.inl h
+            · exact Or.inr ⟨by omega, h2, h3⟩
+    · simp [hne, Bind.bind, Pure.pure, SolanaM.bind, keyEq_eq,
+        AccountView.isSigner, hslot, hbit, hkey]
+      refine hrest _ _ hcounts fun i _ => ?_
+      by_cases hij : i = j.toNat
+      · subst hij
+        constructor
+        · rintro (h | ⟨h1, _, _⟩)
+          · exact Or.inl h
+          · omega
+        · rintro (h | ⟨_, _, h3⟩)
+          · exact Or.inl h
+          · exact absurd (hkeyAt.mpr h3) hkey
+      · constructor
+        · rintro (h | ⟨h1, h2, h3⟩)
+          · exact Or.inl h
+          · exact Or.inr ⟨by omega, h2, h3⟩
+        · rintro (h | ⟨h1, h2, h3⟩)
+          · exact Or.inl h
+          · exact Or.inr ⟨by omega, h2, h3⟩
+
+/-- Matching every candidate, none of which holds a registered key without having
+    signed, counts exactly the registered keys some candidate holds. -/
+theorem matchSigners_counts (s : SvmState) (multisig : AccountView)
+    (hslots : (s.readU8 (fieldPtr multisig Multisig.count)).toUInt64.toNat ≤ 11) :
+    ∀ (n : Nat) (count : UInt64) (cursor : Ptr) (matched : UInt64) (S : Nat → Prop),
+      count.toNat = n →
+      (∀ c ∈ candidates s cursor n,
+        (∃ i < (s.readU8 (fieldPtr multisig Multisig.count)).toUInt64.toNat,
+          KeyEq s (registered multisig (UInt64.ofNat i)) (AccountView.keyPtr c)) →
+        s.readU8 (c + ABI.accIsSignerOffset) ≠ 0) →
+      Counts S matched →
+      ∃ m, matchSigners multisig cursor count matched s = .ok m s ∧
+        Counts (fun i => S i ∨ (i < (s.readU8 (fieldPtr multisig Multisig.count)).toUInt64.toNat ∧
+          ∃ c ∈ candidates s cursor n,
+            KeyEq s (registered multisig (UInt64.ofNat i)) (AccountView.keyPtr c))) m := by
+  intro n
+  induction n with
+  | zero =>
+    intro count cursor matched S hcount _ hcounts
+    have hzero : count = 0 := UInt64.toNat_inj.mp (by rw [hcount]; rfl)
+    subst hzero
+    unfold matchSigners
+    refine ⟨matched, by simp [Pure.pure, SolanaM.pure], hcounts.congr fun i _ => ?_⟩
+    simp [candidates]
+  | succ n ih =>
+    intro count cursor matched S hcount hsigned hcounts
+    obtain ⟨hne, hpred⟩ := toNat_pred hcount
+    have hhead := hsigned (s.readU64 cursor) (by simp [candidates])
+    have htail : ∀ c ∈ candidates s (cursor + 8) n, _ := fun c hc => hsigned c (by simp [candidates, hc])
+    obtain ⟨m, hm, hmc⟩ := matchSigner_counts s (s.readU64 cursor)
+      (fieldPtr multisig Multisig.signers) _ hslots
+      (fun ⟨i, hi, hk⟩ => hhead ⟨i, hi, hk⟩)
+      _ (s.readU8 (fieldPtr multisig Multisig.count)).toUInt64 0 matched S rfl (by simp) hcounts
+    have hstart : fieldPtr multisig Multisig.signers + 32 * 0 =
+        fieldPtr multisig Multisig.signers := by simp
+    have hone : (1 : UInt64) <<< 0 = 1 := by decide
+    rw [hstart, hone] at hm
+    obtain ⟨m', hm', hmc'⟩ := ih (count - 1) (cursor + 8) m _ hpred htail hmc
+    refine ⟨m', ?_, hmc'.congr fun i _ => ?_⟩
+    · unfold matchSigners
+      simp [hne, Bind.bind, SolanaM.bind, loadU64, loadU8, rawLoadU64, rawLoadU8, hm, hm']
+    · simp only [candidates, List.mem_cons, registered, UInt64.toNat_zero, Nat.zero_le,
+        true_and]
+      constructor
+      · rintro ((h | ⟨h1, h2⟩) | ⟨h1, c, hc, h3⟩)
+        · exact Or.inl h
+        · exact Or.inr ⟨h1, _, Or.inl rfl, h2⟩
+        · exact Or.inr ⟨h1, c, Or.inr hc, h3⟩
+      · rintro (h | ⟨h1, c, rfl | hc, h3⟩)
+        · exact Or.inl (Or.inl h)
+        · exact Or.inl (Or.inr ⟨h1, h3⟩)
+        · exact Or.inr ⟨h1, c, hc, h3⟩
+
+/-- **Enough signers are enough.** A multisig, initialized and with no more than
+    eleven keys, approves when at least as many distinct registered keys as it
+    requires belong to candidates that signed, and no candidate holding a registered
+    key was passed without having signed. -/
+theorem verdict_enough (authority : AccountView) (programId signers : Ptr)
+    (count : UInt64) (s : SvmState)
+    (hmultisig : isMultisig authority programId s = .ok true s)
+    (hinit : s.readU8 (fieldPtr authority Multisig.isInitialized) = 1)
+    (hslots : (s.readU8 (fieldPtr authority Multisig.count)).toUInt64.toNat ≤ 11)
+    (hsigned : ∀ c ∈ candidates s signers count.toNat,
+      (∃ i < (s.readU8 (fieldPtr authority Multisig.count)).toUInt64.toNat,
+        KeyEq s (registered authority (UInt64.ofNat i)) (AccountView.keyPtr c)) →
+      s.readU8 (c + ABI.accIsSignerOffset) ≠ 0)
+    (henough : ∃ keys : List Nat, keys.Nodup ∧
+      (s.readU8 (fieldPtr authority Multisig.required)).toUInt64.toNat ≤ keys.length ∧
+      ∀ i ∈ keys, SignedBy s authority (candidates s signers count.toNat)
+        (s.readU8 (fieldPtr authority Multisig.count)).toUInt64.toNat i) :
+    verdict authority programId signers count s = .ok 0 s := by
+  obtain ⟨m, hm, hflag, _, counted, _, hcounted, hcount⟩ :=
+    matchSigners_counts s authority hslots count.toNat count signers 0 _ rfl hsigned counts_zero
+  obtain ⟨keys, hnodup, hreq, hkeys⟩ := henough
+  have hsub : keys ⊆ counted := by
+    intro i hi
+    obtain ⟨hlt, c, hc, hkey, _⟩ := hkeys i hi
+    exact (hcounted i).mpr ⟨by omega, Or.inr ⟨hlt, c, hc, hkey⟩⟩
+  have hle := hnodup.length_le_of_subset hsub
+  have hnoflag : ¬ m ≥ unsignedBit := by
+    rw [UInt64.not_le]; bv_decide
+  have hshift : approvals m = (m >>> 32).toNat := by
+    have : (m &&& tallyMask) >>> 32 = m >>> 32 := by bv_decide
+    unfold approvals; rw [this]
+  have hrequired : m >>> 32 ≥ (s.readU8 (fieldPtr authority Multisig.required)).toUInt64 := by
+    rw [ge_iff_le, UInt64.le_iff_toNat_le, ← hshift, hcount]; omega
+  have hmany : ¬ (s.readU8 (fieldPtr authority Multisig.count)).toUInt64 > Multisig.maxSigners := by
+    rw [gt_iff_lt, UInt64.not_lt, UInt64.le_iff_toNat_le]; exact hslots
+  unfold verdict
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, hmultisig, loadU8, rawLoadU8,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte, UInt64.add_zero, ite_run, beq_iff_eq,
+    bne_iff_ne, ne_eq, hinit, hmany, hm, hnoflag, hrequired]
+  simp +decide
+
 end LeanToken.Authority
