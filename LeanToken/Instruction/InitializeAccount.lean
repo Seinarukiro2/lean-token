@@ -5,8 +5,8 @@
   InitializeAccount2: account, mint, rent sysvar. Data: `owner : Pubkey`.
   InitializeAccount3: account, mint. Data: `owner : Pubkey`.
 
-  Also InitializeImmutableOwner (22): account. No data. Token accounts here always
-  have an immutable owner, so it only checks that the account is still uninitialized.
+  Also InitializeImmutableOwner (22): account. No data. SPL Token has no extensions,
+  so it only checks that the account is still uninitialized.
 -/
 import LeanToken.State
 

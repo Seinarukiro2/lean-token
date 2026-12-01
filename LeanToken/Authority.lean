@@ -6,9 +6,10 @@ namespace LeanToken.Authority
 
 open Layout
 
-/-- The result of matching signers packs a set of matched slots in its low bits, the
+/-! The result of matching signers packs a set of matched slots in its low bits, the
     number of approvals above them, and a flag for a registered signer that was
     passed without having signed. -/
+
 abbrev approval    : UInt64 := 0x0000000100000000
 abbrev unsignedBit : UInt64 := 0x8000000000000000
 

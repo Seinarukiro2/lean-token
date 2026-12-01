@@ -52,7 +52,7 @@ end Parsed
     program id is, which inside a batch is not behind the data. -/
 
 @[inline] def mintTo (p : Parsed) (verdict : Option UInt64) (decimals : Option UInt8)
-    (programId : Option (SolanaM Ptr) := some p.programId) : SolanaM Unit := do
+    (programId : Option (SolanaM Ptr)) : SolanaM Unit := do
   MintTo.process {
     amount      := ← p.amount
     mint        := p.first
@@ -62,7 +62,7 @@ end Parsed
     verdict } decimals
 
 @[inline] def burn (p : Parsed) (verdict : Option UInt64) (decimals : Option UInt8)
-    (programId : Option (SolanaM Ptr) := some p.programId) : SolanaM Unit := do
+    (programId : Option (SolanaM Ptr)) : SolanaM Unit := do
   Burn.process {
     amount    := ← p.amount
     source    := p.first

@@ -2,9 +2,8 @@ import LeanToken.Proofs.Three
 import LeanToken.Proofs.Unapproved
 
 /-
-  No signature, no write: what `Unapproved` comes to for an authority that is an
-  ordinary account, and the entrypoint on the instructions it runs inline for one
-  that did not sign.
+  What `Unapproved` comes to for an authority that is an ordinary account, and how
+  the entrypoint locates three accounts whose third did not sign.
 -/
 
 open LeanSVM
@@ -25,18 +24,6 @@ theorem verdict_of_account (authority : AccountView) (programId signers : Ptr)
   by_cases hsigned : s.readU8 (authority + ABI.accIsSignerOffset) = 0 <;>
   simp [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, AccountView.dataLen,
     AccountView.isSigner, rawLoadU64, rawLoadU8, hsize, hsigned]
-
-/-- So an ordinary account that did not sign has not approved, whoever asks. -/
-theorem unapproved_of_unsigned (authority : AccountView) (programId signers : Ptr)
-    (count : UInt64) (s : SvmState)
-    (hsize : s.readU64 (authority + ABI.accDataLenOffset) ≠ Multisig.size)
-    (hunsigned : s.readU8 (authority + ABI.accIsSignerOffset) = 0) :
-    ∃ v, Authority.verdict authority programId signers count s = .ok v s ∧
-      Unapproved authority (some v) s := by
-  refine ⟨Err.missingRequiredSignature, ?_, ?_⟩
-  · rw [verdict_of_account _ _ _ _ _ hsize]; simp only [hunsigned, ↓reduceIte]
-  · show Err.missingRequiredSignature ≠ 0
-    decide
 
 namespace Three
 
@@ -75,45 +62,7 @@ theorem parseThree_unsigned (input : Ptr) (s : SvmState) (h : Unsigned input s) 
 
 end Three
 
-/-- A `CloseAccount` on three accounts whose authority did not sign, of an account
-    that somebody owns, is refused, having written nothing. -/
-theorem entrypoint_unsigned_close (input : Ptr) (s : SvmState) (h : Three.Unsigned input s)
-    (hdata : ¬ s.readU64 (Three.ix input s + 0) < 1)
-    (hdisc : s.readU8 (Three.ix input s + 8) = CloseAccount.discriminator)
-    (howned : ¬ Ownerless (Three.first input) s) :
-    Refused (entrypoint input s) s := by
-  have hone : (1 : UInt64) ≤ s.readU64 (Three.ix input s) := by
-    rw [UInt64.add_zero] at hdata; exact UInt64.not_lt.mp hdata
-  unfold entrypoint processThreeUnsigned discriminatorAt closeAccount
-  simp +decide only [Bind.bind, SolanaM.bind, Input.numAccounts,
-    rawLoadU64, rawLoadU8, loadU64, loadU8, h.threeAccounts,
-    Transfer.parseFrame_eq, h.notTransfer, Three.parseThree_unsigned input s h, Three.parsed,
-    ge_iff_le, hone, hdisc,
-    ↓reduceIte, UInt64.add_zero]
-  exact CloseAccount.process_unapproved _ s howned h.signerFlag
-
-/-- A `Burn` on three accounts whose authority did not sign, from an account that
-    somebody owns, is refused, having written nothing. -/
-theorem entrypoint_unsigned_burn (input : Ptr) (s : SvmState) (h : Three.Unsigned input s)
-    (hdata : ¬ s.readU64 (Three.ix input s + 0) < 9)
-    (hdisc : s.readU8 (Three.ix input s + 8) = Burn.discriminator)
-    (howned : ¬ Ownerless (Three.first input) s) :
-    Refused (entrypoint input s) s := by
-  have hnine : (9 : UInt64) ≤ s.readU64 (Three.ix input s) := by
-    rw [UInt64.add_zero] at hdata; exact UInt64.not_lt.mp hdata
-  have hone : (1 : UInt64) ≤ s.readU64 (Three.ix input s) := UInt64.le_trans (by decide) hnine
-  unfold entrypoint processThreeUnsigned discriminatorAt burn
-  simp +decide only [Bind.bind, SolanaM.bind, Input.numAccounts,
-    rawLoadU64, rawLoadU8, loadU64, loadU8, h.threeAccounts, beq_self_eq_true,
-    Transfer.parseFrame_eq, h.notTransfer, Three.parseThree_unsigned input s h, Three.parsed,
-    Parsed.amount, ge_iff_le, decide_eq_true_eq, hone, hnine, hdisc,
-    Bool.true_and, ↓reduceIte, UInt64.add_zero]
-  exact Burn.process_unapproved _ none s howned h.signerFlag
-
 end LeanToken
-
-/-- info: 'LeanToken.entrypoint_unsigned_close' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms LeanToken.entrypoint_unsigned_close
 
 /-- info: 'LeanToken.Transfer.process_unapproved' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms LeanToken.Transfer.process_unapproved

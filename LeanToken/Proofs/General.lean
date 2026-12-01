@@ -86,9 +86,9 @@ macro_rules | `(tactic| refuse_leaf) => `(tactic|
 macro_rules | `(tactic| refuse_leaf) => `(tactic|
   with_reducible exact CloseAccount.process_unapproved _ _ (by assumption) (.of_error (by assumption)))
 
-/- A transfer among listed accounts, given a verdict that is an error, is refused,
-   having written nothing. Every step before the instruction is a load, whose value
-   is carried along. -/
+/-- A transfer among listed accounts, given a verdict that is an error, is refused,
+    having written nothing. Every step before the instruction is a load, whose value
+    is carried along. -/
 
 theorem transfer_refused_plain (accounts ix : Ptr) (v : UInt64) (selfTransfer : Bool)
     (t : SvmState) (hne : v ≠ 0) :

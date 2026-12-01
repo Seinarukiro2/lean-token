@@ -82,8 +82,9 @@ that adds the `sol_get_rent_sysvar` and `sol_set_return_data` syscalls.
 ## What is proved
 
 **Outcome.** For thirteen instructions in their usual shape (distinct accounts, an
-authority that signed and is not a multisig), `entrypoint_usual` states exactly what
-the entrypoint does with every input: the error it fails with, in the order
+authority that signed and is not a multisig), `entrypoint_usual`, or
+`entrypoint_usual_checked` for the checked transfer and approval, states exactly
+what the entrypoint does with every input: the error it fails with, in the order
 `spl-token` reports it, or the state it leaves. These are `Transfer`,
 `TransferChecked`, `MintTo`, `MintToChecked`, `Burn`, `BurnChecked`, `Approve`,
 `ApproveChecked`, `Revoke`, `SetAuthority`, `FreezeAccount`, `ThawAccount` and
@@ -95,27 +96,29 @@ the entrypoint does with every input: the error it fails with, in the order
   of the two accounts' lamports (`entrypoint_usual_conserves`,
   `entrypoint_usual_checked_conserves`, in
   [`Conservation.lean`](LeanToken/Proofs/Conservation.lean));
-- `MintTo` and `Burn` move the supply by exactly what the balance moves, whoever
-  authorized the burn (`entrypoint_usual_mints`, `entrypoint_usual_burns`).
+- in the usual shape, `MintTo` and `Burn` move the supply by exactly what the
+  balance moves, whoever authorized the burn (`entrypoint_usual_mints`,
+  `entrypoint_usual_burns`).
   Charging a delegate's allowance touches neither balances, supply nor lamports
   (`spent_reads`).
 - `CloseAccount`, `UnwrapLamports` and `WithdrawExcessLamports` create no
   lamports: what leaves one account arrives at the other, and a closed account is
   left with none (`entrypoint_usual_conserves` for `CloseAccount`, `process_conserves`
-  for the other two, on any accounts).
+  for the other two, on any two accounts that are the same or apart).
 
 **No approval, no write.** The converse holds for every input, not only the usual
 shape:
 
-- **`entrypoint_unsigned`** ([`Entry.lean`](LeanToken/Proofs/Entry.lean)): on any
+- **`entrypoint_unapproved`** ([`Entry.lean`](LeanToken/Proofs/Entry.lean)): on any
   input of up to 255 accounts, an instruction whose authority has not approved is
   refused by the entrypoint, having written nothing outside the stack. Not approved
   means it did not sign and, if it is a multisig, fewer of its signers than it
   requires are accounts after it that signed. This covers every instruction with an
-  authority and every shape of accounts, duplicates included.
+  authority and every shape of accounts, duplicates included, except burning from or
+  closing an ownerless account, which needs no approval.
 - **`entrypoint_batch_unapproved`**: in a `Batch`, an instruction whose authority has
   not approved, in the state the instructions before it left, fails the whole
-  batch.
+  batch, and the runtime discards what the batch wrote.
 - **`entrypoint_multisig`**: on any input whose instruction's authority is a
   multisig the program owns, with enough of its signers among the accounts after
   it and none of them there unsigned, the entrypoint serves the request from a table
@@ -165,7 +168,7 @@ are covered by the differential scenarios only.
 | Path | Contents |
 |---|---|
 | [`LeanToken/Layout.lean`](LeanToken/Layout.lean) | Record layouts and static input-buffer offsets |
-| [`LeanToken/Core.lean`](LeanToken/Core.lean) | Error codes, field addressing, key comparison, walking serialized accounts |
+| [`LeanToken/Core.lean`](LeanToken/Core.lean) | Error codes, field addressing, key comparison |
 | [`LeanToken/State.lean`](LeanToken/State.lean) | Checks on token accounts and mints |
 | [`LeanToken/Authority.lean`](LeanToken/Authority.lean) | Signature, multisig and delegate approval |
 | [`LeanToken/Instruction/`](LeanToken/Instruction) | The instructions, a file for each or for a few akin |

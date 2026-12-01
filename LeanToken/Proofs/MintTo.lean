@@ -251,8 +251,8 @@ theorem toNat_add_of_not_lt (x a : UInt64) (h : ¬ x + a < x) :
   have := x.toNat_lt; have := a.toNat_lt
   omega
 
-/-- A `MintTo` or a `MintToChecked` in the usual shape that succeeds adds the amount to the supply and
-    to the destination balance, as natural numbers: neither wraps around, and so
+/-- A `MintTo` or a `MintToChecked` in the usual shape that succeeds adds the amount
+    to the supply and to the destination balance, as natural numbers: neither wraps around, and so
     the supply keeps pace with the tokens in existence. `hin` rules out an input
     buffer that wraps around the address space. -/
 theorem entrypoint_usual_mints (checked : Bool) (input : Ptr) (s s' : SvmState)

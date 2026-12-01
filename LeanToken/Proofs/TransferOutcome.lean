@@ -289,19 +289,6 @@ theorem entrypoint_by_owner (input : Ptr) (s : SvmState)
         beq_self_eq_true, ite_true, parseFrame_eq, hframe]
       exact process_accepted input s hr howner hnz hplain hwrap
 
-/-- Nothing refuses a plain transfer. -/
-theorem refusal_of_plain (input : Ptr) (s : SvmState) (h : Plain input s) :
-    refusal input s = none := by
-  obtain ⟨_, _, _, hsrc, hdst, hdel, hcov, _, hmint, hown⟩ := h
-  have hstate : s.readU8 (fieldPtr (source input) TokenAccount.state + 0) =
-      AccountState.initialized := by
-    rw [← readU16_toUInt8, hsrc]; decide
-  have hcov' : ¬ balance (source input) s < amount input s := UInt64.not_lt.mpr hcov
-  have hdel' : ¬ ByDelegate input s := fun hd => hdel hd.1
-  unfold refusal
-  simp only [Spec.state, hstate, hdst, and_self, not_true_eq_false, ↓reduceIte, hcov', hmint,
-    hdel', hown]
-
 end LeanToken.Transfer
 
 /-- info: 'LeanToken.Transfer.entrypoint_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

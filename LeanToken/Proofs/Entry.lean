@@ -3,12 +3,14 @@ import LeanToken.Proofs.Two
 import LeanToken.Proofs.Four
 
 /-
-  No signature, no write, from the entrypoint, for every shape of input.
+  No approval, no write, from the entrypoint, for every shape of input; and how the
+  entrypoint serves a batch and a multisig.
 
-  The entrypoint runs the common shapes inline, and every inline path is taken
-  only once the authority of the instruction it runs has been seen to sign. An
-  input whose authority did not sign falls through them all, to a table of
-  accounts and the general instances, where it is refused.
+  The entrypoint runs the common shapes inline. Every inline path that asks for an
+  approval is taken only once the authority has signed and is not a multisig; the
+  one that does not, burning from or closing an account that is ownerless, needs no
+  approval. Any other input falls through to a table of accounts and the general
+  instances.
 -/
 
 open LeanSVM
@@ -22,7 +24,7 @@ open Layout
 /-- An instruction on an input as the runtime serializes it, whose authority has not
     approved: it did not sign and, if it is a multisig, fewer of its signers than it
     requires are accounts after it that signed. -/
-structure UnsignedInput (s : SvmState) (input : Ptr) (n : Nat) (index : UInt64) : Prop where
+structure UnapprovedInput (s : SvmState) (input : Ptr) (n : Nat) (index : UInt64) : Prop where
   stack      : 2040 ≤ s.stackSp ∧ s.stackSp ≤ 0xFFFFFFFFFFFF0000
   above      : Above s.stackSp input
   count      : (s.readU64 input).toNat = n
@@ -120,18 +122,18 @@ theorem authorityIndex_one {d : UInt8} (h : authorityIndex d = some 1) :
   simp only [h14, ↓reduceIte] at h
   cases h
 
-namespace UnsignedInput
+namespace UnapprovedInput
 
 variable {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
 
-theorem unsigned (h : UnsignedInput s input n index) :
+theorem unsigned (h : UnapprovedInput s input n index) :
     s.readU8 (accountOf s input index.toNat + ABI.accIsSignerOffset) = 0 := h.unendorsed.1
 
-theorem two_le (h : UnsignedInput s input n index) : 2 ≤ n := by
+theorem two_le (h : UnapprovedInput s input n index) : 2 ≤ n := by
   have := authorityIndex_pos h.names; have := h.present; omega
 
 /-- The general path refuses it. -/
-theorem general (h : UnsignedInput s input n index) :
+theorem general (h : UnapprovedInput s input n index) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (processGeneral input s) s := by
   have hn := h.count
   have h2 := h.two_le
@@ -145,10 +147,10 @@ theorem general (h : UnsignedInput s input n index) :
   · exact h.owned
 
 /-- The number of accounts, as the entrypoint reads it. -/
-theorem numAccounts (h : UnsignedInput s input n index) : s.readU64 input = UInt64.ofNat n := by
+theorem numAccounts (h : UnapprovedInput s input n index) : s.readU64 input = UInt64.ofNat n := by
   rw [← h.count, UInt64.ofNat_toNat]
 
-end UnsignedInput
+end UnapprovedInput
 
 /-- A refusal that spares a smaller region spares a larger one. -/
 theorem RefusedSparing.widen {α : Type} {r : SvmStep α} {s : SvmState} {lo hi lo' hi' : UInt64}
@@ -197,8 +199,8 @@ theorem dispatchTwo_unsigned (first second ix : Ptr) (s : SvmState)
     rawLoadU64, hd, hasApproved_unsigned _ _ h, ite_run]
 
 /-- On two accounts, the entrypoint refuses it. -/
-theorem entrypoint_unsigned_two {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 2 index) :
+theorem entrypoint_unapproved_two {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 2 index) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (entrypoint input s) s := by
   have hnum := h.numAccounts
   have hser := h.serialized
@@ -284,8 +286,8 @@ theorem not_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
       he2] at hmul
     exact hms hmul
 
-theorem UnsignedInput.not_frame {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 3 index) : ¬ Transfer.Spec.FrameOk input s :=
+theorem UnapprovedInput.not_frame {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 3 index) : ¬ Transfer.Spec.FrameOk input s :=
   not_frame_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.discriminator = some 2 by decide] at hidx
@@ -457,16 +459,16 @@ theorem selfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
       loadU8, rawLoadU8, loadU16, rawLoadU16, loadU64, ABI.accDupOffset, hsrc, hdst, hauth, hdisc,
       hms, hshort]
 
-theorem UnsignedInput.selfFrame_none {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 3 index) : Transfer.parseSelfFrame input s = .ok none s :=
+theorem UnapprovedInput.selfFrame_none {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 3 index) : Transfer.parseSelfFrame input s = .ok none s :=
   selfFrame_none_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.discriminator = some 2 by decide] at hidx
     cases hidx; exact Or.inl h.unsigned
 
 /-- On three accounts, the entrypoint refuses it. -/
-theorem entrypoint_unsigned_three {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 3 index) :
+theorem entrypoint_unapproved_three {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 3 index) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (entrypoint input s) s := by
   have hnum := h.numAccounts
   have hser := h.serialized
@@ -613,8 +615,8 @@ theorem not_checked_frame_of {s : SvmState} {input : Ptr} {hi : UInt64}
       he3] at hmul
     exact hms hmul
 
-theorem UnsignedInput.not_checked_frame {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 4 index) : ¬ Transfer.Spec.Checked.FrameOk input s :=
+theorem UnapprovedInput.not_checked_frame {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 4 index) : ¬ Transfer.Spec.Checked.FrameOk input s :=
   not_checked_frame_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.checkedDiscriminator = some 3 by decide] at hidx
@@ -694,8 +696,8 @@ theorem checkedSelfFrame_none_of {s : SvmState} {input : Ptr} {hi : UInt64}
       loadU8, rawLoadU8, loadU16, rawLoadU16, loadU64, ABI.accDupOffset, hsrc, hmint, hmintlen,
       hdst, hauth, hdisc, hms, hshort]
 
-theorem UnsignedInput.checkedSelfFrame_none {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 4 index) : Transfer.parseCheckedSelfFrame input s = .ok none s :=
+theorem UnapprovedInput.checkedSelfFrame_none {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 4 index) : Transfer.parseCheckedSelfFrame input s = .ok none s :=
   checkedSelfFrame_none_of h.serialized fun hd => by
     have hidx := h.names
     rw [hd, show authorityIndex Transfer.checkedDiscriminator = some 3 by decide] at hidx
@@ -742,8 +744,8 @@ theorem processFour_table (input : Ptr) (s : SvmState) (p : Parsed) (hdr : UInt1
     | (simp +decide [hs, hm, hl, hd, hinit]; done)
 
 /-- On four accounts, the entrypoint refuses it. -/
-theorem entrypoint_unsigned_four {s : SvmState} {input : Ptr} {index : UInt64}
-    (h : UnsignedInput s input 4 index) :
+theorem entrypoint_unapproved_four {s : SvmState} {input : Ptr} {index : UInt64}
+    (h : UnapprovedInput s input 4 index) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (entrypoint input s) s := by
   have hnum := h.numAccounts
   have hser := h.serialized
@@ -850,8 +852,8 @@ theorem ofNat_ne {n k : Nat} (hn : n ≤ 255) (hk : k ≤ 255) (h : n ≠ k) :
   exact h this
 
 /-- On five accounts or more, the entrypoint goes straight to the general path. -/
-theorem entrypoint_unsigned_many {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
-    (h : UnsignedInput s input n index) (hn : 5 ≤ n) :
+theorem entrypoint_unapproved_many {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
+    (h : UnapprovedInput s input n index) (hn : 5 ≤ n) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (entrypoint input s) s := by
   have hsmall := h.small
   unfold entrypoint
@@ -868,16 +870,17 @@ theorem entrypoint_unsigned_many {s : SvmState} {input : Ptr} {n : Nat} {index :
     entrypoint: an account that did not sign, or a multisig fewer of whose signers
     than it requires are accounts after it that signed. It is refused having written
     nothing outside the stack: whichever instruction it is, whatever the shape of its
-    accounts, by whichever path the entrypoint takes. -/
-theorem entrypoint_unsigned {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
-    (h : UnsignedInput s input n index) :
+    accounts, by whichever path the entrypoint takes. Burning from or closing an
+    ownerless account needs no approval and is excluded. -/
+theorem entrypoint_unapproved {s : SvmState} {input : Ptr} {n : Nat} {index : UInt64}
+    (h : UnapprovedInput s input n index) :
     RefusedSparing (s.stackSp - 2040) s.stackSp (entrypoint input s) s := by
   have h2 := h.two_le
   rcases (show n = 2 ∨ n = 3 ∨ n = 4 ∨ 5 ≤ n by omega) with rfl | rfl | rfl | hn
-  · exact entrypoint_unsigned_two h
-  · exact entrypoint_unsigned_three h
-  · exact entrypoint_unsigned_four h
-  · exact entrypoint_unsigned_many h hn
+  · exact entrypoint_unapproved_two h
+  · exact entrypoint_unapproved_three h
+  · exact entrypoint_unapproved_four h
+  · exact entrypoint_unapproved_many h hn
 
 /-! ## A batch -/
 
@@ -1248,7 +1251,7 @@ theorem entrypoint_batch {s : SvmState} {input : Ptr} {n : Nat} (h : BatchInput 
 
 /-- **No approval, no write, in a batch.** An instruction of a batch whose authority
     has not approved, in the state where it runs, of the accounts after it among
-    those it is given, fails the batch, and with it everything the batch wrote. -/
+    those it is given, fails the batch; the runtime then discards what it wrote. -/
 theorem entrypoint_batch_unapproved {s : SvmState} {input : Ptr} {n : Nat}
     (h : BatchInput s input n) :
     ∃ r t, Served s input n r t ∧

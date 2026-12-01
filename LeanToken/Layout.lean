@@ -113,7 +113,6 @@ abbrev unsignedNonDupHeader : UInt16 := 0x00FF
 /- Input-buffer offsets that are fixed once the first two accounts are distinct
     165-byte token accounts. -/
 namespace TransferFrame
-  abbrev numAccounts : UInt64 := 0
   abbrev source      : UInt64 := 0x0008
   abbrev destination : UInt64 := 0x2910
   abbrev authority   : UInt64 := 0x5218

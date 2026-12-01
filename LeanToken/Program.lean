@@ -47,10 +47,11 @@ where
 /-- `BurnChecked` for an authority that has approved. Outlined: inlined next to
     `Burn`, the two instances share loads and spill them. -/
 @[noinline] def processBurnCheckedSigned (p : Parsed) : SolanaM Unit := do
-  burn p (some 0) (some (← p.decimals))
+  burn p (some 0) (some (← p.decimals)) (some p.programId)
 
-/-- Instances for accounts already located and an authority that has approved.
+/-! Instances for accounts already located and an authority that has approved.
     Outlined: they are less common, and the entrypoint must stay small. -/
+
 @[noinline] def processUnwrapLamportsSigned (p : Parsed) : SolanaM Unit :=
   unwrapLamports p (some 0)
 
@@ -67,12 +68,14 @@ where
   -- The length is tested once per group, before the byte is trusted. Within a
   -- group the order is by how common the instruction is.
   if ixLen >= 9 then
-    if discriminator == MintTo.discriminator then return some (← mintTo p approved none)
-    if discriminator == Burn.discriminator then return some (← burn p approved none)
+    if discriminator == MintTo.discriminator then
+      return some (← mintTo p approved none (some p.programId))
+    if discriminator == Burn.discriminator then
+      return some (← burn p approved none (some p.programId))
     if discriminator == Approve.discriminator then return some (← approve p approved)
     if ixLen >= 10 then
       if discriminator == MintTo.checkedDiscriminator then
-        return some (← mintTo p approved (some (← p.decimals)))
+        return some (← mintTo p approved (some (← p.decimals)) (some p.programId))
       if discriminator == Burn.checkedDiscriminator then
         return some (← processBurnCheckedSigned p)
   if ixLen >= 1 then
@@ -164,9 +167,9 @@ where
   return none
 
 /-! Uncommon shapes that are still worth a loop-free path. Each is outlined and
-    ends in a tail call, falling back to `processGeneral` itself: the entrypoint
-    must stay small and must not make a call it returns from, or the register
-    allocation of the common instances degrades. -/
+    ends in a tail call, falling back to `processGeneral` or `dispatchParsed`: the
+    entrypoint must stay small and must not make a call it returns from, or the
+    register allocation of the common instances degrades. -/
 
 /-- A checked transfer to the source itself. -/
 @[noinline] def processCheckedSelfTransfer (input : Ptr) : SolanaM Unit := do
@@ -180,7 +183,8 @@ where
 @[noinline] def processThreeUnsigned (p : Parsed) : SolanaM Unit := do
   let discriminator ← discriminatorAt p.ix
   if discriminator == CloseAccount.discriminator then closeAccount p none
-  else if discriminator == Burn.discriminator && (← loadU64 p.ix 0) >= 9 then burn p none none
+  else if discriminator == Burn.discriminator && (← loadU64 p.ix 0) >= 9 then
+    burn p none none (some p.programId)
   else if discriminator == InitializeAccount.discriminator2
       && (← loadU64 p.ix 0) >= InitializeAccount.Data.minLength then
     -- The third account is the rent sysvar, which never signs.

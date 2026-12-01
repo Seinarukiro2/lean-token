@@ -52,12 +52,6 @@ theorem readU64_spared {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t) 
     m (a + 4) (by bv_decide), m (a + 4 + 1) (by bv_decide), m (a + 4 + 2) (by bv_decide),
     m (a + 4 + 3) (by bv_decide)]
 
-theorem readU16_spared {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t) (a : UInt64)
-    (ha : hi ≤ a) (hno : a ≤ 0xFFFFFFFFFFFFFFF7) : t.readU16 a = s.readU16 a := by
-  have m : ∀ x, hi ≤ x → t.mem x = s.mem x := fun x hx => h x (Or.inr hx)
-  unfold SvmState.readU16
-  rw [m a ha, m (a + 1) (by bv_decide)]
-
 /-- An account above the region is ownerless in one state if it is in the other. -/
 theorem ownerless_spared {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t)
     (acc : AccountView) (ha : Above hi acc) : Ownerless acc t ↔ Ownerless acc s := by
@@ -71,9 +65,6 @@ theorem ownerless_spared {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t
     readU64_spared h (acc + (ABI.accDataOffset + TokenAccount.owner) + 24) (by bv_decide)
       (by bv_decide)]
 
-theorem readU8_spared_below {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t)
-    (a : UInt64) (ha : a < lo) : t.readU8 a = s.readU8 a := h a (Or.inl ha)
-
 theorem readU64_spared_below {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t)
     (a : UInt64) (ha : a + 8 ≤ lo) (hno : a ≤ 0xFFFFFFFFFFFFFFF7) :
     t.readU64 a = s.readU64 a := by
@@ -82,19 +73,6 @@ theorem readU64_spared_below {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi
   rw [m a (by bv_decide), m (a + 1) (by bv_decide), m (a + 2) (by bv_decide),
     m (a + 3) (by bv_decide), m (a + 4) (by bv_decide), m (a + 4 + 1) (by bv_decide),
     m (a + 4 + 2) (by bv_decide), m (a + 4 + 3) (by bv_decide)]
-
-/-- An account well below the region is ownerless in one state if it is in the other. -/
-theorem ownerless_spared_below {lo hi : UInt64} {s t : SvmState} (h : Spared lo hi s t)
-    (acc : AccountView) (ha : acc + 0x100 ≤ lo) (hno : acc ≤ 0xFFFFFFFFFFFF0000) :
-    Ownerless acc t ↔ Ownerless acc s := by
-  unfold Ownerless IsIncinerator KeyIs fieldPtr
-  rw [readU64_spared_below h _ (by bv_decide) (by bv_decide),
-    readU64_spared_below h (acc + (ABI.accDataOffset + TokenAccount.owner) + 8) (by bv_decide)
-      (by bv_decide),
-    readU64_spared_below h (acc + (ABI.accDataOffset + TokenAccount.owner) + 16) (by bv_decide)
-      (by bv_decide),
-    readU64_spared_below h (acc + (ABI.accDataOffset + TokenAccount.owner) + 24) (by bv_decide)
-      (by bv_decide)]
 
 /-- A step that failed, having written nothing outside `[lo, hi)`. -/
 def RefusedSparing {α : Type} (lo hi : UInt64) (r : SvmStep α) (s : SvmState) : Prop :=
@@ -298,8 +276,9 @@ theorem serve_refused (r : Request) (t : SvmState) (index : UInt64)
 
 /-- A request served outside a batch from a table the path has just written, for an
     instruction whose authority has not approved, of accounts that include every
-    candidate signer its verdict weighs, is refused, having written nothing outside the table. What the instruction reads
-    from the input is the same as before the table was written. -/
+    candidate signer its verdict weighs, is refused, having written nothing outside
+    the table. What the instruction reads from the input is the same as before the
+    table was written. -/
 theorem serve_table_refused (r : Request) (s t : SvmState) (lo hi index : UInt64)
     (hspared : Spared lo hi s t) (hix : Above hi r.ix)
     (hindex : authorityIndex (s.readU8 (r.ix + 8)) = some index)
@@ -397,7 +376,7 @@ theorem table4_read (x : SvmState) (tb a b c d : UInt64) (htb : tb ≤ 0xFFFFFFF
   · rw [SvmState.readU64_writeU64_same]
 
 /-- When `dispatchParsed` serves three or four accounts already located, an
-    instruction whose authority is an ordinary account that did not sign is refused,
+    instruction whose authority has not approved is refused,
     having written nothing outside its table on the stack. The stack lies below the
     input, as the runtime lays them out. -/
 theorem dispatchParsed_refused (p : Parsed) (s : SvmState) (index : UInt64)
@@ -462,57 +441,5 @@ theorem dispatchParsed_refused (p : Parsed) (s : SvmState) (index : UInt64)
         simp only [show (1 : UInt64) * 8 = 8 from rfl, show (2 : UInt64) * 8 = 16 from rfl,
           show (3 : UInt64) * 8 = 24 from rfl, r1, r2, r3] <;>
         simpa [Parsed.slot] using ‹_›)
-
-/-! ## The entrypoint on three accounts -/
-
-/-- On three distinct accounts whose third did not sign and is not a multisig, the
-    entrypoint refuses every instruction whose authority is that third account,
-    having written nothing outside a table on the stack. -/
-theorem entrypoint_three_unsigned (input : Ptr) (s : SvmState) (h : Three.Unsigned input s)
-    (hindex : authorityIndex (s.readU8 (Three.ix input s + 8)) = some 2)
-    (hsp : 32 ≤ s.stackSp) (hstack : s.stackSp ≤ 0xFFFFFFFFFFFF0000)
-    (hfirst : Above s.stackSp (Three.first input))
-    (hsecond : Above s.stackSp (Three.second input s))
-    (hthird : Above s.stackSp (Three.third input s))
-    (hix : Above s.stackSp (Three.ix input s))
-    (howned : actsOnOwnerless (s.readU8 (Three.ix input s + 8)) →
-      ¬ Ownerless (Three.first input) s) :
-    RefusedSparing (s.stackSp - 32) s.stackSp (entrypoint input s) s := by
-  have hsigner := h.signerFlag
-  have hms := h.notMultisig
-  have hdp := dispatchParsed_refused (Three.parsed input s) s 2 hsp hstack hfirst hsecond hthird
-    hix hix hindex (by simp [Three.parsed]) [] (by simp)
-    (fun j h1 h2 => by simp only [Three.parsed, ↓reduceIte] at h2; bv_decide)
-    (Unendorsed.of_ordinary [] hms hsigner) howned
-  unfold entrypoint processThreeUnsigned discriminatorAt closeAccount burn
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, Input.numAccounts, rawLoadU64,
-    rawLoadU8, loadU64, loadU8, h.threeAccounts, beq_self_eq_true,
-    Transfer.parseFrame_eq, h.notTransfer, Three.parseThree_unsigned input s h, Three.parsed,
-    Parsed.amount, Bool.not_false, ↓reduceIte, UInt64.add_zero, ite_run]
-  simp only [Three.parsed] at hdp
-  have hinit : s.readU8 (Three.ix input s + 8) ≠ InitializeAccount.discriminator2 := by
-    intro heq; rw [heq] at hindex; simp +decide at hindex
-  by_cases hlen : s.readU64 (Three.ix input s) ≥ 1
-  · simp only [hlen, ↓reduceIte, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq]
-    by_cases hclose : s.readU8 (Three.ix input s + 8) = CloseAccount.discriminator
-    · simp only [hclose, ↓reduceIte]
-      refine Refused.weaken _ _ (CloseAccount.process_unapproved _ s ?_ ?_)
-      · exact howned (by unfold actsOnOwnerless; rw [hclose]; decide)
-      · exact hsigner
-    by_cases hburn : s.readU8 (Three.ix input s + 8) = Burn.discriminator ∧
-        s.readU64 (Three.ix input s) ≥ 9
-    · simp only [hburn, and_self, ↓reduceIte,
-        show Burn.discriminator ≠ CloseAccount.discriminator by decide]
-      refine Refused.weaken _ _ (Burn.process_unapproved _ _ s ?_ ?_)
-      · exact howned (by unfold actsOnOwnerless; rw [hburn.1]; decide)
-      · exact hsigner
-    simp only [hclose, hburn, hinit, false_and, ↓reduceIte]
-    exact hdp
-  · have h255 : (255 : UInt8) ≠ CloseAccount.discriminator ∧
-        (255 : UInt8) ≠ Burn.discriminator ∧
-        (255 : UInt8) ≠ InitializeAccount.discriminator2 := by decide
-    simp only [hlen, ↓reduceIte, beq_iff_eq, Bool.and_eq_true, decide_eq_true_eq, h255.1,
-      h255.2.1, h255.2.2, false_and]
-    exact hdp
 
 end LeanToken

@@ -5,9 +5,10 @@
   TransferChecked: source, mint, destination, authority, multisig signers.
   Data: `amount : u64`, `decimals : u8`.
 
-  `process` is the only definition of both. It runs on the static frames recognized
-  by `parseFrame` and `parseCheckedFrame`, and on the general parse in `Program`;
-  `Known` lets the frame instances compile without the checks a frame implies.
+  `process` is the only definition of both. It runs on the frames that `parseFrame`,
+  `parseCheckedFrame` and their self-transfer forms recognize, and on the accounts of
+  the general instance `transfer` in `Dispatch`; `Known` lets the frame instances
+  compile without the checks a frame implies.
 -/
 import LeanToken.Authority
 

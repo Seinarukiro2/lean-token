@@ -7,6 +7,7 @@ import LeanToken.Proofs.CloseAccount
   Conservation. A transfer that succeeds leaves the sum of the two balances as it
   was, and the sum of their lamports; a burn takes the same amount off the balance
   and off the supply. Whoever authorized it: charging a delegate touches neither.
+  Closing, unwrapping and withdrawing move lamports and create none.
 -/
 
 open LeanSVM
@@ -402,6 +403,8 @@ theorem rentExemptMinimum_spared (len : UInt64) (s : SvmState) (hsp : 24 ≤ s.s
     intro _ _; rfl
 
 open Transfer.Spec in
+/-- **`WithdrawExcessLamports` creates no lamports**: what leaves the source arrives
+    at the destination. -/
 theorem WithdrawExcessLamports.process_conserves (ctx : WithdrawExcessLamports.Context)
     (s s' : SvmState) (hsp : 24 ≤ s.stackSp)
     (hsrc : Above s.stackSp ctx.source) (hdst : Above s.stackSp ctx.destination)
