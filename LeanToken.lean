@@ -17,3 +17,4 @@ import LeanToken.Proofs.Table
 import LeanToken.Proofs.Entry
 import LeanToken.Proofs.Conservation
 import LeanToken.Proofs.TransferGeneral
+import LeanToken.Proofs.MintBurnGeneral

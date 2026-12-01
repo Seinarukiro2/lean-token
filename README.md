@@ -134,16 +134,22 @@ shape:
   and a missing signature otherwise.
 - `entrypoint_multisig_checked`, `entrypoint_extra_checked`: the same for
   `TransferChecked`, with the mint and decimals it states checked as on a frame.
+- `MintTo.entrypoint_multisig`, `MintTo.entrypoint_extra`, `Burn.entrypoint_multisig`,
+  `Burn.entrypoint_extra` ([`MintBurnGeneral.lean`](LeanToken/Proofs/MintBurnGeneral.lean)):
+  the same for `MintTo` and `Burn` and their checked forms, whose general instances
+  do exactly what `MintTo.General.outcome` and `Burn.General.outcome` state with any
+  verdict.
 - `verdict_multisig` and `verdict_enough`
   ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
   at least as many distinct registered keys as it requires belong to accounts that
   were passed and signed; and it does approve then, provided no account holding one
   of its keys was passed unsigned.
 
-**Not proved.** The outcome of the other fifteen instructions, and of the unusual
-shapes of instructions other than the two transfers: extra accounts, a multisig (only that
-it counts as a signature), an account in two roles, `Batch`. These are covered by
-the differential scenarios only.
+**Not proved.** The outcome of the other fifteen instructions; for the instructions
+other than the two transfers, `MintTo` and `Burn`, of their unusual shapes (extra
+accounts, a multisig, of which only that it counts as a signature); a transfer to
+the source itself on the general path; an account in two roles; and `Batch`. These
+are covered by the differential scenarios only.
 
 **Assumptions.**
 
