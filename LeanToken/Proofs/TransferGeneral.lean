@@ -31,9 +31,12 @@ abbrev known : Known := { selfTransfer := false, sized := false }
 
     - The source or the destination is not 165 bytes long.
     - Then as on a frame: the states, the funds and the mints.
+    - The mint and decimals stated, if any were, are not the source's, or the mint
+      is not 82 bytes long.
     - The authority is the delegate: it has not approved, or its allowance is short.
     - Otherwise: it is not the owner, or it has not approved. -/
-def refusal (a : Accounts) (v : UInt64) (s : SvmState) : Option UInt64 :=
+def refusal (a : Accounts) (check : Option MintCheck) (v : UInt64) (s : SvmState) :
+    Option UInt64 :=
   let src := a.source
   let dst := a.destination
   if s.readU64 (src + ABI.accDataLenOffset) ≠ TokenAccount.size then some Err.invalidAccountData
@@ -45,13 +48,17 @@ def refusal (a : Accounts) (v : UInt64) (s : SvmState) : Option UInt64 :=
   else if balance src s < amount a s then some TokenError.insufficientFunds
   else if ¬ KeyEq s (fieldPtr src TokenAccount.mint) (fieldPtr dst TokenAccount.mint) then
     some TokenError.mintMismatch
-  else if ByDelegate a s then
-    if v ≠ 0 then some v
-    else if Spec.allowance src s < amount a s then some TokenError.insufficientFunds else none
-  else if ¬ KeyEq s (fieldPtr src TokenAccount.owner) (AccountView.keyPtr a.authority) then
-    some TokenError.ownerMismatch
-  else if v ≠ 0 then some v
-  else none
+  else match check.bind (mintRefusal s src) with
+    | some e => some e
+    | none =>
+      if ByDelegate a s then
+        if v ≠ 0 then some v
+        else if Spec.allowance src s < amount a s then some TokenError.insufficientFunds
+        else none
+      else if ¬ KeyEq s (fieldPtr src TokenAccount.owner) (AccountView.keyPtr a.authority) then
+        some TokenError.ownerMismatch
+      else if v ≠ 0 then some v
+      else none
 
 /-- What a transfer that nothing refuses does, where `s` is the state it began in and
     `t` the state once it has been paid for. A transfer of nothing writes no more.
@@ -71,8 +78,9 @@ def settled (a : Accounts) (s t : SvmState) : SvmStep Unit :=
     else .ok () moved
 
 /-- What a transfer between distinct accounts does on the general path. -/
-def outcome (a : Accounts) (v : UInt64) (s : SvmState) : SvmStep Unit :=
-  match refusal a v s with
+def outcome (a : Accounts) (check : Option MintCheck) (v : UInt64) (s : SvmState) :
+    SvmStep Unit :=
+  match refusal a check v s with
   | some e => .err e s
   | none => settled a s (charged a s)
 
@@ -99,8 +107,30 @@ macro_rules
         decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', $hs,*]
       try simp +decide [$hs,*]))
 
-theorem process_general (a : Accounts) (v : UInt64) (s : SvmState) :
-    process (General.context a v s) General.known none s = General.outcome a v s := by
+/-- Checking the mint and decimals stated, with the size of the mint still to be
+    checked, never writes, and fails as `mintRefusal` says. -/
+theorem requireMintMatches_unsized (acc : AccountView) (check : MintCheck) (s : SvmState) :
+    requireMintMatches acc check false s =
+      match mintRefusal s acc check with
+      | some e => .err e s
+      | none => .ok () s := by
+  have hflag : fieldPtr check.mint Mint.isInitialized =
+      fieldPtr check.mint Mint.decimals + 1 := by
+    unfold fieldPtr; rw [UInt64.add_assoc]; rfl
+  unfold requireMintMatches requireMintWithDecimals mintRefusal
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
+    loadU8, loadU16, rawLoadU8, rawLoadU16, rawLoadU64, AccountView.dataLen, bne_iff_ne, ne_eq,
+    beq_iff_eq, UInt64.add_zero, ite_run, requireKeyEq_eq, readU16_eq_flagged, hflag,
+    Bool.not_false, ↓reduceIte]
+  by_cases hkey : KeyEq s (AccountView.keyPtr check.mint) (fieldPtr acc TokenAccount.mint) <;>
+  by_cases hlen : s.readU64 (check.mint + ABI.accDataLenOffset) = Mint.size <;>
+  by_cases hinit : s.readU8 (fieldPtr check.mint Mint.decimals + 1) = 1 <;>
+  by_cases hinit0 : s.readU8 (fieldPtr check.mint Mint.decimals + 1) = 0 <;>
+  by_cases hdec : s.readU8 (fieldPtr check.mint Mint.decimals) = check.decimals <;>
+  simp +decide [hkey, hlen, hinit, hinit0, hdec]
+
+theorem process_general (a : Accounts) (check : Option MintCheck) (v : UInt64) (s : SvmState) :
+    process (General.context a v s) General.known check s = General.outcome a check v s := by
   have hfunds : s.readU64 (fieldPtr a.source TokenAccount.amount) < amount a s ↔
       ¬ amount a s ≤ s.readU64 (fieldPtr a.source TokenAccount.amount) := UInt64.not_le.symm
   have hallow : s.readU64 (fieldPtr a.source TokenAccount.delegatedAmount) < amount a s ↔
@@ -145,17 +175,31 @@ theorem process_general (a : Accounts) (v : UInt64) (s : SvmState) :
       (fieldPtr a.destination TokenAccount.mint)
   rotate_left
   · run_general [hls, hld, hs, hd, hfunds, hcov, hmint]
-  by_cases htag : s.readU8 (fieldPtr a.source TokenAccount.delegateTag) = 1 <;>
-  by_cases hkey : KeyEq s (fieldPtr a.source TokenAccount.delegate)
-      (AccountView.keyPtr a.authority) <;>
-  by_cases hle : amount a s ≤ s.readU64 (fieldPtr a.source TokenAccount.delegatedAmount) <;>
-  by_cases hown : KeyEq s (fieldPtr a.source TokenAccount.owner)
-      (AccountView.keyPtr a.authority) <;>
-  by_cases hv : v = 0
+  -- Only the checked form has a mint to check.
+  rcases check with _ | c
   all_goals first
-    | (run_general [hls, hld, hs, hd, hfunds, hcov, hmint, htag, hkey, hallow, hle, hown, hv]
-       done)
-    | skip
+    | (rcases hm : mintRefusal s a.source c with _ | e
+       rotate_left
+       · have hcheck : requireMintMatches a.source c false s = .err e s := by
+           rw [requireMintMatches_unsized, hm]
+         run_general [hls, hld, hs, hd, hfunds, hcov, hmint, hm, hcheck]
+       have hcheck : requireMintMatches a.source c false s = .ok () s := by
+         rw [requireMintMatches_unsized, hm])
+    | (have hm : True := trivial
+       have hcheck : True := trivial)
+  all_goals
+    by_cases htag : s.readU8 (fieldPtr a.source TokenAccount.delegateTag) = 1 <;>
+    by_cases hkey : KeyEq s (fieldPtr a.source TokenAccount.delegate)
+        (AccountView.keyPtr a.authority) <;>
+    by_cases hle : amount a s ≤ s.readU64 (fieldPtr a.source TokenAccount.delegatedAmount) <;>
+    by_cases hown : KeyEq s (fieldPtr a.source TokenAccount.owner)
+        (AccountView.keyPtr a.authority) <;>
+    by_cases hv : v = 0
+    all_goals first
+      | (run_general [hls, hld, hs, hd, hfunds, hcov, hmint, hm, hcheck, htag, hkey, hallow,
+          hle, hown, hv]
+         done)
+      | skip
   -- What is left is refused by nothing: it is paid for and settled.
   all_goals
     subst hv
@@ -165,12 +209,13 @@ theorem process_general (a : Accounts) (v : UInt64) (s : SvmState) :
       unfold charged ByDelegate Spec.allowance
       simp +decide [htag, hkey, hallow, hle, hown]
     unfold General.outcome
-    generalize hrefusal : General.refusal a 0 s = r
+    generalize hrefusal : General.refusal a _ 0 s = r
     have hr : r = none := by
       rw [← hrefusal]
       unfold General.refusal Framed.state invalidState ByDelegate Spec.allowance balance
         balancePtr
-      simp +decide [hls, hld, hs, hd, hfunds, hcov, hmint, htag, hkey, hallow, hle, hown]
+      simp +decide [Option.bind, hls, hld, hs, hd, hfunds, hcov, hmint, hm, htag, hkey, hallow,
+        hle, hown]
     subst hr
     unfold process General.context General.known
     simp only []
@@ -181,7 +226,7 @@ theorem process_general (a : Accounts) (v : UInt64) (s : SvmState) :
       readU16_toUInt8, ite_run, requireKeyEq_eq, ite_self,
       Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.false_or, ↓reduceIte,
       decide_true, ge_iff_le, bne_self_eq_false,
-      Bool.or_eq_true, Bool.not_eq_true', hls, hld, hs, hd, hcov, hmint, hspend]
+      Bool.or_eq_true, Bool.not_eq_true', hls, hld, hs, hd, hcov, hmint, hspend, hcheck]
     generalize charged a s = t
     unfold General.settled balance balancePtr
     by_cases hwrap :
@@ -207,11 +252,11 @@ theorem processTransfer_general (r : Request) (t : SvmState) (v : UInt64)
     (hdata : 9 ≤ t.readU64 r.ix) (hcount : 3 ≤ r.count) (hv : r.verdict 2 t = .ok v t)
     (hne : t.readU64 (r.accounts + 8) ≠ t.readU64 r.accounts) :
     processTransfer r t =
-      SolanaM.bind (General.outcome (General.accountsOf r t) v)
+      SolanaM.bind (General.outcome (General.accountsOf r t) none v)
         (fun _ => requireTransferOwned r 1) t := by
   have hself : (t.readU64 (r.accounts + 8) == t.readU64 r.accounts) = false := by
     simpa using hne
-  have hproc := process_general (General.accountsOf r t) v t
+  have hproc := process_general (General.accountsOf r t) none v t
   unfold General.context General.accountsOf Framed.amount at hproc
   unfold processTransfer Request.requireData Request.requireAccounts runTransferFor runTransfer
     transfer Request.account
@@ -260,7 +305,7 @@ theorem entrypoint_multisig {s : SvmState} {input : Ptr} {n : Nat}
       entrypoint input s = SolanaM.bind
         (General.outcome
           { source := accountOf s input 0, destination := accountOf s input 1,
-            authority := accountOf s input 2, ix := entryAt s input n } 0)
+            authority := accountOf s input 2, ix := entryAt s input n } none 0)
         (fun _ => requireTransferOwned r 1) t := by
   obtain ⟨r, t, hb, heq, hv⟩ := LeanToken.entrypoint_multisig h hend
   refine ⟨r, t, hb, ?_⟩
@@ -376,7 +421,7 @@ theorem entrypoint_extra {s : SvmState} {input : Ptr} {n : Nat}
       entrypoint input s = SolanaM.bind
         (General.outcome
           { source := accountOf s input 0, destination := accountOf s input 1,
-            authority := accountOf s input 2, ix := entryAt s input n }
+            authority := accountOf s input 2, ix := entryAt s input n } none
           (if s.readU8 (accountOf s input 2 + ABI.accIsSignerOffset) ≠ 0 then 0
             else Err.missingRequiredSignature))
         (fun _ => requireTransferOwned r 1) t := by
@@ -415,5 +460,146 @@ theorem entrypoint_extra {s : SvmState} {input : Ptr} {n : Nat}
       (by rw [h0, h1]; exact hne)]
   unfold General.accountsOf
   rw [h0, h1, h2, hb.ix]
+
+/-! ## `TransferChecked` -/
+
+/-- The accounts of a `TransferChecked` as the general path reads them: source, mint,
+    destination, authority. -/
+def General.checkedAccountsOf (r : Request) (t : SvmState) : Accounts :=
+  { source := t.readU64 r.accounts, destination := t.readU64 (r.accounts + 16),
+    authority := t.readU64 (r.accounts + 24), ix := r.ix }
+
+/-- The mint and decimals a `TransferChecked` states. -/
+def General.checkOf (r : Request) (t : SvmState) : MintCheck :=
+  { mint := t.readU64 (r.accounts + 8), decimals := t.readU8 (r.ix + 17) }
+
+/-- The general instance of `TransferChecked`, between distinct accounts, does what
+    `General.outcome` says with the mint and decimals stated and the verdict asked for
+    up front, and then checks that the program owns the accounts of a transfer that
+    wrote nothing. -/
+theorem processTransferChecked_general (r : Request) (t : SvmState) (v : UInt64)
+    (hdata : 10 ≤ t.readU64 r.ix) (hcount : 4 ≤ r.count) (hv : r.verdict 3 t = .ok v t)
+    (hne : t.readU64 (r.accounts + 16) ≠ t.readU64 r.accounts) :
+    processTransferChecked r t =
+      SolanaM.bind (General.outcome (General.checkedAccountsOf r t)
+        (some (General.checkOf r t)) v) (fun _ => requireTransferOwned r 2) t := by
+  have hself : (t.readU64 (r.accounts + 16) == t.readU64 r.accounts) = false := by
+    simpa using hne
+  have hproc := process_general (General.checkedAccountsOf r t) (some (General.checkOf r t)) v t
+  unfold General.context General.checkedAccountsOf General.checkOf Framed.amount at hproc
+  unfold processTransferChecked Request.requireData Request.requireAccounts runTransferFor
+    runTransferChecked transfer Request.account
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, loadU64, loadU8,
+    rawLoadU64, rawLoadU8, UInt64.add_zero, ge_iff_le, hdata, hcount, decide_true, ↓reduceIte,
+    show ((2 : UInt64) + 1) = 3 from rfl, hv, show (2 : UInt64) * 8 = 16 from rfl,
+    show (0 : UInt64) * 8 = 0 from rfl, show (3 : UInt64) * 8 = 24 from rfl,
+    show ((3 : UInt64) - 1) * 8 = 16 from rfl, hself]
+  simp only [hproc]
+  unfold General.checkedAccountsOf General.checkOf
+  rfl
+
+/-- A request whose data is a `TransferChecked` is served by its general instance. -/
+theorem dispatch_transferChecked (r : Request) (t : SvmState)
+    (hd : t.readU8 (r.ix + 8) = checkedDiscriminator) :
+    dispatch r t = processTransferChecked r t := by
+  have h9 : ¬ t.readU8 (r.ix + 8) ≤ 9 := by rw [hd]; decide
+  have h16 : t.readU8 (r.ix + 8) ≤ 16 := by rw [hd]; decide
+  have h12 : (t.readU8 (r.ix + 8) == checkedDiscriminator) = true := by rw [hd]; rfl
+  unfold dispatch route
+  simp only [Bind.bind, SolanaM.bind, loadU8, rawLoadU8, h9, h16, h12,
+    ↓reduceIte, Bool.false_eq_true]
+
+/-- Serving a `TransferChecked` from a table of the input's accounts, with the verdict
+    `v` on its authority. -/
+theorem serve_checked {s : SvmState} {input : Ptr} {n : Nat} {r : Request} {t : SvmState}
+    (h : Shaped s input n) (hb : Served s input n r t) (hn : 4 ≤ n) (v : UInt64)
+    (hd : s.readU8 (entryAt s input n + 8) = checkedDiscriminator)
+    (hdata : 10 ≤ s.readU64 (entryAt s input n))
+    (hne : accountOf s input 2 ≠ accountOf s input 0)
+    (hv : r.verdict 3 t = .ok v t) :
+    serve r t = SolanaM.bind
+      (General.outcome
+        { source := accountOf s input 0, destination := accountOf s input 2,
+          authority := accountOf s input 3, ix := entryAt s input n }
+        (some { mint := accountOf s input 1, decimals := s.readU8 (entryAt s input n + 17) }) v)
+      (fun _ => requireTransferOwned r 2) t := by
+  obtain ⟨hixlo, hixno⟩ := h.serialized.above n (Nat.le_refl n)
+  have hlen : t.readU64 r.ix = s.readU64 (entryAt s input n) := by
+    rw [hb.ix, readU64_spared hb.spared _ hixlo (by bv_decide)]
+  have hdisc : t.readU8 (r.ix + 8) = s.readU8 (entryAt s input n + 8) := by
+    rw [hb.ix, readU8_spared hb.spared _ (by bv_decide)]
+  have hdec : t.readU8 (r.ix + 17) = s.readU8 (entryAt s input n + 17) := by
+    rw [hb.ix, readU8_spared hb.spared _ (by bv_decide)]
+  have hslot : ∀ k : Nat, k < n → t.readU64 (r.accounts + 8 * UInt64.ofNat k) =
+      accountOf s input k := fun k hk => hb.slots k hk
+  have h0 := hslot 0 (by omega)
+  have h1 := hslot 1 (by omega)
+  have h2 := hslot 2 (by omega)
+  have h3 := hslot 3 (by omega)
+  simp only [show (8 : UInt64) * UInt64.ofNat 0 = 0 from rfl,
+    show (8 : UInt64) * UInt64.ofNat 1 = 8 from rfl,
+    show (8 : UInt64) * UInt64.ofNat 2 = 16 from rfl,
+    show (8 : UInt64) * UInt64.ofNat 3 = 24 from rfl, UInt64.add_zero] at h0 h1 h2 h3
+  have hcount : 4 ≤ r.count := by
+    rw [hb.count, UInt64.le_iff_toNat_le, toNat_ofNat_small h.small]
+    show 4 ≤ n; omega
+  rw [serve_dispatch r t (by rw [hlen]; exact UInt64.le_trans (by decide) hdata)
+      (by rw [hdisc, hd]; rfl),
+    dispatch_transferChecked r t (by rw [hdisc, hd]),
+    processTransferChecked_general r t v (by rw [hlen]; exact hdata) hcount hv
+      (by rw [h0, h2]; exact hne)]
+  unfold General.checkedAccountsOf General.checkOf
+  rw [h0, h1, h2, h3, hdec, hb.ix]
+
+/-- **`TransferChecked` authorized by a multisig**, on any input: exactly
+    `General.outcome` with the mint and decimals stated and the verdict `0`. -/
+theorem entrypoint_multisig_checked {s : SvmState} {input : Ptr} {n : Nat}
+    (h : MultisigInput s input n 3)
+    (hd : s.readU8 (entryAt s input n + 8) = checkedDiscriminator)
+    (hdata : 10 ≤ s.readU64 (entryAt s input n))
+    (hne : accountOf s input 2 ≠ accountOf s input 0)
+    (hend : Endorsed s (accountOf s input 3)
+      (entryAt s input n + s.readU64 (entryAt s input n) + 8) (accountsAfter s input n 3)) :
+    ∃ r t, Served s input n r t ∧
+      entrypoint input s = SolanaM.bind
+        (General.outcome
+          { source := accountOf s input 0, destination := accountOf s input 2,
+            authority := accountOf s input 3, ix := entryAt s input n }
+          (some { mint := accountOf s input 1, decimals := s.readU8 (entryAt s input n + 17) })
+          0)
+        (fun _ => requireTransferOwned r 2) t := by
+  obtain ⟨r, t, hb, heq, hv⟩ := LeanToken.entrypoint_multisig h hend
+  have hn : 4 ≤ n := by
+    have := h.present; rw [show (3 : UInt64).toNat = 3 from rfl] at this; omega
+  exact ⟨r, t, hb, by rw [heq]; exact serve_checked h.toShaped hb hn 0 hd hdata hne hv⟩
+
+/-- **`TransferChecked` with extra accounts**, five or more, whose authority is an
+    ordinary account: exactly `General.outcome`, with the verdict `0` if the authority
+    signed and a missing signature otherwise. -/
+theorem entrypoint_extra_checked {s : SvmState} {input : Ptr} {n : Nat}
+    (h : Shaped s input n) (hn : 5 ≤ n)
+    (hd : s.readU8 (entryAt s input n + 8) = checkedDiscriminator)
+    (hdata : 10 ≤ s.readU64 (entryAt s input n))
+    (hne : accountOf s input 2 ≠ accountOf s input 0)
+    (hord : s.readU64 (accountOf s input 3 + ABI.accDataLenOffset) ≠ Multisig.size) :
+    ∃ r t, Served s input n r t ∧
+      entrypoint input s = SolanaM.bind
+        (General.outcome
+          { source := accountOf s input 0, destination := accountOf s input 2,
+            authority := accountOf s input 3, ix := entryAt s input n }
+          (some { mint := accountOf s input 1, decimals := s.readU8 (entryAt s input n + 17) })
+          (if s.readU8 (accountOf s input 3 + ABI.accIsSignerOffset) ≠ 0 then 0
+            else Err.missingRequiredSignature))
+        (fun _ => requireTransferOwned r 2) t := by
+  obtain ⟨r, t, hb, heq⟩ := h.general
+  refine ⟨r, t, hb, ?_⟩
+  obtain ⟨halo, hano⟩ := accountOf_above s input n _ h.serialized 3 (by omega)
+  have h3 : t.readU64 (r.accounts + 3 * 8) = accountOf s input 3 :=
+    hb.slots 3 (by omega)
+  have hv := Request.verdict_ordinary r t 3 (by
+    rw [h3, readU64_spared hb.spared _ (by bv_decide) (by bv_decide)]; exact hord)
+  rw [h3, readU8_spared hb.spared _ (by bv_decide)] at hv
+  rw [h.many hn, heq]
+  exact serve_checked h hb (by omega) _ hd hdata hne hv
 
 end LeanToken.Transfer

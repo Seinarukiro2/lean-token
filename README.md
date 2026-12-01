@@ -6,7 +6,8 @@ Lean and checked against [`p-token`](https://github.com/solana-program/token) in
 LiteSVM.
 
 > **Status: early.** All twenty-eight instructions are implemented. Not audited.
-> Do not deploy.
+> The program is upgradeable: its author holds the upgrade authority until an audit,
+> and can replace it. Do not put into it what you cannot lose.
 
 ## Results
 
@@ -131,6 +132,8 @@ shape:
 - **`Transfer.entrypoint_extra`**: the same for a `Transfer` with extra accounts, four
   or more, whose authority is an ordinary account: the verdict is `0` if it signed
   and a missing signature otherwise.
+- `entrypoint_multisig_checked`, `entrypoint_extra_checked`: the same for
+  `TransferChecked`, with the mint and decimals it states checked as on a frame.
 - `verdict_multisig` and `verdict_enough`
   ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
   at least as many distinct registered keys as it requires belong to accounts that
@@ -138,7 +141,7 @@ shape:
   of its keys was passed unsigned.
 
 **Not proved.** The outcome of the other fifteen instructions, and of the unusual
-shapes of instructions other than `Transfer`: extra accounts, a multisig (only that
+shapes of instructions other than the two transfers: extra accounts, a multisig (only that
 it counts as a signature), an account in two roles, `Batch`. These are covered by
 the differential scenarios only.
 
