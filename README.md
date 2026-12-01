@@ -9,6 +9,19 @@ LiteSVM.
 > The program is upgradeable: its author holds the upgrade authority until an audit,
 > and can replace it. Do not put into it what you cannot lose.
 
+## On mainnet
+
+| | |
+|---|---|
+| Program | [`LeanysVzERLw5qxQQW9VBFPTgJ5syVdECkvY55pbjK9`](https://explorer.solana.com/address/LeanysVzERLw5qxQQW9VBFPTgJ5syVdECkvY55pbjK9) |
+| Built from | [`afcefdd`](https://github.com/Seinarukiro2/lean-token/tree/afcefdd239fd8b7a7e9db41a98af2e32c33a25c5) |
+| sha256 | `89c8e794aa0161cc84174bb170c8f8e1e9c1206a5bd007798fe72c8ebe995c9c` (75,816 bytes) |
+| Upgrade authority | [`CyZRsmyaZjxDaGVxTjP39M834Qn8fmcV6QwLk5ebApeU`](https://explorer.solana.com/address/CyZRsmyaZjxDaGVxTjP39M834Qn8fmcV6QwLk5ebApeU), a Squads vault |
+
+The build is reproducible: `scripts/check.sh` at that commit gives those bytes, and so does
+the program on chain (`solana program dump`). Its IDL and security.txt are on chain too;
+[`metadata/`](metadata) has both, and [`scripts/deploy.sh`](scripts/deploy.sh) is how it was deployed.
+
 ## Results
 
 The instructions are run through 1,411 scenarios in LiteSVM against the `p-token`
