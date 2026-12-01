@@ -16,3 +16,4 @@ import LeanToken.Proofs.General
 import LeanToken.Proofs.Table
 import LeanToken.Proofs.Entry
 import LeanToken.Proofs.Conservation
+import LeanToken.Proofs.TransferGeneral

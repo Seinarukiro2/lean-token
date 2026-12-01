@@ -121,6 +121,13 @@ shape:
   of the input's accounts and the verdict on the authority is `0`, what an
   authority that signed gets. No inline path takes a multisig, so this holds for
   every shape of input.
+- **`Transfer.entrypoint_multisig`**
+  ([`TransferGeneral.lean`](LeanToken/Proofs/TransferGeneral.lean)): a `Transfer`
+  between two distinct accounts authorized by such a multisig, on any input, does
+  exactly what `General.outcome` states: refused in the order `spl-token` reports,
+  or paid for and settled, wrapped SOL included. `process_general` is that outcome
+  for the general instance with any verdict, so it also covers an authority short of
+  approval.
 - `verdict_multisig` and `verdict_enough`
   ([`Multisig.lean`](LeanToken/Proofs/Multisig.lean)): a multisig approves only if
   at least as many distinct registered keys as it requires belong to accounts that
@@ -128,9 +135,9 @@ shape:
   of its keys was passed unsigned.
 
 **Not proved.** The outcome of the other fifteen instructions and of the unusual
-shapes (extra accounts, an account in two roles, `Batch`). For a multisig, that it
-counts as a signature is proved; the outcome of each instruction on the general path
-it then takes is not. These are
+shapes (extra accounts, an account in two roles, `Batch`). With a multisig, the
+outcome is proved for `Transfer`; for the other instructions, only that the multisig
+counts as a signature. These are
 covered by the differential scenarios only.
 
 **Assumptions.**
