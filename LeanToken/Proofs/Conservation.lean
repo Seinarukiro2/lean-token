@@ -1,6 +1,7 @@
 import LeanToken.Proofs.TransferChecked
 import LeanToken.Proofs.Burn
 import LeanToken.Proofs.Frame
+import LeanToken.Proofs.CloseAccount
 
 /-
   Conservation. A transfer that succeeds leaves the sum of the two balances as it
@@ -343,5 +344,380 @@ theorem entrypoint_usual_burns (checked : Bool) (input : Ptr) (s s' : SvmState)
       omega
 
 end Burn
+
+/-! ## Lamports -/
+
+open Layout
+
+theorem Kept.cases {α : Type} {r : SvmStep α} {s : SvmState} (h : Kept r s) :
+    (∃ a, r = .ok a s) ∨ (∃ e, r = .err e s) := by
+  unfold Kept at h
+  cases r with
+  | ok a t => subst h; exact Or.inl ⟨a, rfl⟩
+  | err e t => subst h; exact Or.inr ⟨e, rfl⟩
+
+theorem kept_isSigner (a : AccountView) (s : SvmState) : Kept (AccountView.isSigner a s) s := rfl
+macro_rules | `(tactic| kept_leaf) => `(tactic| with_reducible exact kept_isSigner _ _)
+
+theorem kept_requireApproval (a : AccountView) (v : Option UInt64) (s : SvmState) :
+    Kept (Authority.requireApproval a v s) s := by
+  unfold Authority.requireApproval
+  rcases v with _ | v <;> simp only [Bind.bind, Pure.pure] <;> kept
+macro_rules | `(tactic| kept_leaf) => `(tactic| with_reducible exact kept_requireApproval _ _ _)
+
+theorem WithdrawExcessLamports.kept_authorize (ctx : Context) (len : UInt64) (s : SvmState) :
+    Kept (authorize ctx len s) s := by
+  unfold authorize Authority.requireOwner
+  simp only [Bind.bind]
+  kept
+
+/-- Asking for the rent writes only the rent buffer on the stack. -/
+theorem rentExemptMinimum_spared (len : UInt64) (s : SvmState) (hsp : 24 ≤ s.stackSp) :
+    ∀ m t, rentExemptMinimum len none s = .ok m t → Spared (s.stackSp - 24) s.stackSp s t := by
+  intro m t h
+  unfold rentExemptMinimum stackAlloc rawStackAlloc getRent sysGetRent at h
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, loadU64, rawLoadU64,
+    SolanaM.require, show ((Rent.size + 7) &&& 0xFFFFFFFFFFFFFFF8 : UInt64) = 24 by decide] at h
+  have htail : ∀ (u : SvmState) (c1 c2 : Bool) (x y : UInt64),
+      (if c1 = true then SolanaM.pure x
+        else (if c2 = true then SolanaM.pure () else SolanaM.fail Err.unsupportedSysvar).bind
+          fun _ => SolanaM.pure y) u = .ok m t → t = u := by
+    intro u c1 c2 x y hu
+    cases c1 <;> cases c2 <;>
+      simp [SolanaM.pure, SolanaM.fail, SolanaM.bind] at hu <;> exact hu.2.symm
+  by_cases hz : (s.stackSp - 24 == 0) = true
+  · simp only [hz, ↓reduceIte] at h
+    have ht := htail _ _ _ _ _ h
+    subst ht; intro a _; rfl
+  · simp only [hz, Bool.false_eq_true, ↓reduceIte] at h
+    have ht := htail _ _ _ _ _ h
+    subst ht
+    have hw : ∀ (u : SvmState) (k v : UInt64), k ≤ 16 →
+        Spared (s.stackSp - 24) s.stackSp u (u.writeU64 (s.stackSp - 24 + k) v) := by
+      intro u k v hk
+      exact Spared.writeU64 _ _ _ (by bv_decide) (by bv_decide) (by bv_decide)
+    refine Spared.trans ?_ (hw _ 16 _ (by decide))
+    refine Spared.trans ?_ (hw _ 8 _ (by decide))
+    refine Spared.trans ?_ (by simpa using hw _ 0 s.rentLamportsPerByte (by decide))
+    intro _ _; rfl
+
+open Transfer.Spec in
+theorem WithdrawExcessLamports.process_conserves (ctx : WithdrawExcessLamports.Context)
+    (s s' : SvmState) (hsp : 24 ≤ s.stackSp)
+    (hsrc : Above s.stackSp ctx.source) (hdst : Above s.stackSp ctx.destination)
+    (hcase : ctx.source = ctx.destination ∨ Apart ctx.source ctx.destination)
+    (h : WithdrawExcessLamports.process ctx s = .ok () s') :
+    (lamports ctx.source s').toNat + (lamports ctx.destination s').toNat =
+      (lamports ctx.source s).toNat + (lamports ctx.destination s).toNat := by
+  obtain ⟨hslo, hsno⟩ := hsrc
+  obtain ⟨hdlo, hdno⟩ := hdst
+  unfold WithdrawExcessLamports.process at h
+  simp only [Bind.bind, SolanaM.bind, AccountView.dataLen, rawLoadU64] at h
+  rcases (WithdrawExcessLamports.kept_authorize ctx _ s).cases with ⟨_, ha⟩ | ⟨e, ha⟩
+  rotate_left
+  · rw [ha] at h; simp at h
+  rw [ha] at h
+  simp only at h
+  cases hr : rentExemptMinimum (s.readU64 (ctx.source + ABI.accDataLenOffset)) none s with
+  | err e t => rw [hr] at h; simp at h
+  | ok m t =>
+    rw [hr] at h
+    simp only at h
+    have hspd := rentExemptMinimum_spared _ s hsp m t hr
+    have ls : t.readU64 (ctx.source + ABI.accLamportsOffset) =
+        s.readU64 (ctx.source + ABI.accLamportsOffset) :=
+      readU64_spared hspd _ (by bv_decide) (by bv_decide)
+    have ld : t.readU64 (ctx.destination + ABI.accLamportsOffset) =
+        s.readU64 (ctx.destination + ABI.accLamportsOffset) :=
+      readU64_spared hspd _ (by bv_decide) (by bv_decide)
+    simp only [AccountView.lamports, AccountView.setLamports, rawLoadU64, rawStoreU64,
+      checkedAdd64, SolanaM.require, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, ls] at h
+    generalize hL : s.readU64 (ctx.source + ABI.accLamportsOffset) = L at h
+    by_cases c1 : L ≥ m
+    rotate_left
+    · simp [c1, SolanaM.fail] at h
+    simp only [c1, decide_true, ↓reduceIte, SolanaM.pure] at h
+    generalize hu : t.writeU64 (ctx.source + ABI.accLamportsOffset) m = u at h
+    generalize hD : u.readU64 (ctx.destination + ABI.accLamportsOffset) = D at h
+    by_cases c2 : D + (L - m) ≥ D
+    rotate_left
+    · simp [c2, SolanaM.fail] at h
+    simp only [c2, decide_true, ↓reduceIte, SolanaM.pure] at h
+    injection h with _ h
+    subst h
+    unfold lamports lamportsPtr
+    rcases hcase with heq | hapart
+    · rw [← heq] at hD ⊢
+      rw [← hD, ← hu, SvmState.readU64_writeU64_same] at *
+      rw [SvmState.readU64_writeU64_same, hL]
+      have : m + (L - m) = L := by bv_decide
+      rw [this]
+    · obtain ⟨_, _, hsd⟩ := hapart
+      have hD' : D = s.readU64 (ctx.destination + ABI.accLamportsOffset) := by
+        rw [← hD, ← hu, SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide)
+          (by bv_decide), ld]
+      rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        ← hu, SvmState.readU64_writeU64_same, SvmState.readU64_writeU64_same, hL, ← hD']
+      have hm : L - (L - m) = m := by bv_decide
+      have := Transfer.toNat_sub_add_conserve L D (L - m) (by bv_decide) c2
+      rw [hm] at this
+      exact this
+
+/-- A step that, if it succeeds, has written nothing outside `[lo, hi)`. -/
+def SparesOk (lo hi : UInt64) {α : Type} (r : SvmStep α) (s : SvmState) : Prop :=
+  ∀ a t, r = .ok a t → Spared lo hi s t
+
+theorem sparesOk_bind {lo hi : UInt64} {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
+    {s : SvmState} (hm : SparesOk lo hi (m s) s)
+    (hf : ∀ a t, m s = .ok a t → SparesOk lo hi (f a t) t) :
+    SparesOk lo hi (SolanaM.bind m f s) s := by
+  intro b u h
+  unfold SolanaM.bind at h
+  cases hms : m s with
+  | ok a t => rw [hms] at h; exact (hm a t hms).trans (hf a t hms b u h)
+  | err e t => rw [hms] at h; cases h
+
+theorem sparesOk_of_kept {lo hi : UInt64} {α : Type} {r : SvmStep α} {s : SvmState}
+    (h : Kept r s) : SparesOk lo hi r s := by
+  intro a t hr
+  subst hr
+  unfold Kept at h
+  subst h
+  exact Spared.refl _ _ _
+
+/-- Authorizing a spend writes at most the delegate's allowance and tag. -/
+theorem requireSpend_spared (src authority : AccountView) (verdict? : Option UInt64)
+    (amount : UInt64) (s : SvmState) (hsrc : src ≤ 0xFFFFFFFFFFFFF000) :
+    SparesOk (src + 160) (src + 217)
+      (Authority.requireSpend src authority verdict? amount true s) s := by
+  unfold Authority.requireSpend
+  simp only [Bind.bind, Pure.pure]
+  repeat' first
+    | (apply sparesOk_of_kept; kept; done)
+    | (intro a t hr
+       simp only [storeU64, rawStoreU64, UInt64.add_zero] at hr
+       injection hr with _ hr; subst hr
+       exact Spared.writeU64 _ _ _ (by unfold fieldPtr; bv_decide) (by unfold fieldPtr; bv_decide)
+         (by unfold fieldPtr; bv_decide))
+    | (intro a t hr
+       simp only [storeU8, rawStoreU8, UInt64.add_zero] at hr
+       injection hr with _ hr; subst hr
+       exact Spared.writeU8 _ _ _ (by unfold fieldPtr; bv_decide) (by unfold fieldPtr; bv_decide))
+    | refine sparesOk_bind ?_ (fun _ _ _ => ?_)
+    | split
+
+theorem UnwrapLamports.kept_requireData (ix : Ptr) (s : SvmState) :
+    Kept (UnwrapLamports.requireData ix s) s := by
+  unfold UnwrapLamports.requireData; simp only [Bind.bind, Pure.pure]; kept
+
+open Transfer.Spec in
+/-- What follows the amount: the spend, and the move of the lamports. -/
+theorem UnwrapLamports.tail_conserves (ctx : UnwrapLamports.Context) (bal x : UInt64)
+    (s s' : SvmState) (hprog : ∀ u, Kept (ctx.programId u) u)
+    (hsrc : ctx.source ≤ 0xFFFFFFFFFFFFF000)
+    (hcase : ctx.source = ctx.destination ∨ Apart ctx.source ctx.destination)
+    (h : ((Authority.requireSpend ctx.source ctx.authority ctx.verdict x true).bind fun _ =>
+        if (x == 0) = true then
+          ctx.programId.bind fun p => requireOwnedByProgram ctx.source p
+        else
+          (storeU64 (fieldPtr ctx.source TokenAccount.amount) 0 (bal - x)).bind fun _ =>
+            if (ctx.source != ctx.destination) = true then
+              ctx.source.lamports.bind fun l =>
+                (checkedSub64 l x).bind fun sl =>
+                  (ctx.source.setLamports sl).bind fun _ =>
+                    ctx.destination.lamports.bind fun d =>
+                      (checkedAdd64 d x).bind fun dl => ctx.destination.setLamports dl
+            else pure ()) s = .ok () s') :
+    (lamports ctx.source s').toNat + (lamports ctx.destination s').toNat =
+      (lamports ctx.source s).toNat + (lamports ctx.destination s).toNat := by
+  unfold SolanaM.bind at h
+  cases hs : Authority.requireSpend ctx.source ctx.authority ctx.verdict x true s with
+  | err e t => rw [hs] at h; simp at h
+  | ok _ t =>
+    rw [hs] at h
+    simp only at h
+    have hsp := requireSpend_spared ctx.source ctx.authority ctx.verdict x s hsrc _ t hs
+    -- The spend leaves both lamport balances.
+    have ls : lamports ctx.source t = lamports ctx.source s := by
+      unfold lamports lamportsPtr
+      exact readU64_spared_outside hsp _ (by bv_decide) (by bv_decide)
+    have ld : lamports ctx.destination t = lamports ctx.destination s := by
+      rcases hcase with heq | ⟨_, _, hsd⟩
+      · rw [← heq]; exact ls
+      · unfold lamports lamportsPtr
+        exact readU64_spared_outside hsp _ (by bv_decide) (by bv_decide)
+    by_cases hz : (x == 0) = true
+    · simp only [hz, ↓reduceIte] at h
+      unfold requireOwnedByProgram at h
+      rcases (hprog t).cases with ⟨p, hp⟩ | ⟨e, hp⟩
+      rotate_left
+      · rw [hp] at h; cases h
+      rw [hp] at h; simp only at h
+      rcases (kept_requireKeyEq (AccountView.ownerPtr ctx.source) p Err.incorrectProgramId t).cases
+        with ⟨_, hq⟩ | ⟨e, hq⟩ <;> rw [hq] at h
+      · injection h with _ h; subst h; rw [ls, ld]
+      · cases h
+    · simp only [hz, Bool.false_eq_true, ↓reduceIte, storeU64, rawStoreU64, UInt64.add_zero] at h
+      generalize hu : t.writeU64 (fieldPtr ctx.source TokenAccount.amount) (bal - x) = u at h
+      have us : lamports ctx.source u = lamports ctx.source s := by
+        rw [← ls, ← hu]; unfold lamports lamportsPtr fieldPtr
+        exact SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide)
+      by_cases hne : (ctx.source != ctx.destination) = true
+      · have hapart : Apart ctx.source ctx.destination := by
+          rcases hcase with heq | ha
+          · simp [heq] at hne
+          · exact ha
+        obtain ⟨_, _, hsd⟩ := hapart
+        have ud : lamports ctx.destination u = lamports ctx.destination s := by
+          rw [← ld, ← hu]; unfold lamports lamportsPtr fieldPtr
+          exact SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide)
+            (by bv_decide)
+        simp only [hne, ↓reduceIte, AccountView.lamports, AccountView.setLamports, rawLoadU64,
+          rawStoreU64, checkedSub64, checkedAdd64, SolanaM.require, SolanaM.bind, SolanaM.pure,
+          Pure.pure, Bind.bind] at h
+        generalize hL : u.readU64 (ctx.source + ABI.accLamportsOffset) = L at h
+        by_cases c1 : L ≥ x
+        rotate_left
+        · simp [c1, SolanaM.fail] at h
+        simp only [c1, decide_true, ↓reduceIte, SolanaM.pure] at h
+        generalize hD : (u.writeU64 (ctx.source + ABI.accLamportsOffset) (L - x)).readU64
+          (ctx.destination + ABI.accLamportsOffset) = D at h
+        by_cases c2 : D + x ≥ D
+        rotate_left
+        · simp [show ¬ (D ≤ D + x) from c2, SolanaM.fail] at h
+        simp only [show D ≤ D + x from c2, decide_true, ↓reduceIte, SolanaM.pure] at h
+        injection h with _ h
+        subst h
+        have hD' : D = lamports ctx.destination s := by
+          rw [← hD, ← ud]; unfold lamports lamportsPtr
+          exact SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide)
+            (by bv_decide)
+        have hL' : L = lamports ctx.source s := by rw [← hL, ← us]; rfl
+        unfold lamports lamportsPtr
+        rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+          SvmState.readU64_writeU64_same, SvmState.readU64_writeU64_same]
+        unfold lamports lamportsPtr at hD' hL'
+        rw [← hD', ← hL']
+        exact Transfer.toNat_sub_add_conserve _ _ _ c1 c2
+      · simp only [hne, Bool.false_eq_true, ↓reduceIte, Pure.pure, SolanaM.pure] at h
+        injection h with _ h
+        subst h
+        have heq : ctx.source = ctx.destination := by simpa using hne
+        rw [← heq, us]
+
+open Transfer.Spec in
+/-- **`UnwrapLamports` creates no lamports**: what leaves one account arrives at the
+    other. -/
+theorem UnwrapLamports.process_conserves (ctx : UnwrapLamports.Context) (s s' : SvmState)
+    (hprog : ∀ u, Kept (ctx.programId u) u) (hsrc : ctx.source ≤ 0xFFFFFFFFFFFFF000)
+    (hcase : ctx.source = ctx.destination ∨ Apart ctx.source ctx.destination)
+    (h : UnwrapLamports.process ctx s = .ok () s') :
+    (lamports ctx.source s').toNat + (lamports ctx.destination s').toNat =
+      (lamports ctx.source s).toNat + (lamports ctx.destination s).toNat := by
+  unfold UnwrapLamports.process at h
+  simp only [Bind.bind] at h
+  have bind_ok : ∀ {α : Type} {m : SolanaM α} {f : α → SolanaM Unit} {a : α},
+      m s = .ok a s → SolanaM.bind m f s = f a s := by
+    intro α m f a hm; unfold SolanaM.bind; rw [hm]
+  have bind_err : ∀ {α : Type} {m : SolanaM α} {f : α → SolanaM Unit} {e : UInt64},
+      m s = .err e s → SolanaM.bind m f s = .err e s := by
+    intro α m f e hm; unfold SolanaM.bind; rw [hm]
+  rcases (UnwrapLamports.kept_requireData ctx.ix s).cases with ⟨_, ha⟩ | ⟨e, ha⟩
+  rotate_left
+  · rw [bind_err ha] at h; cases h
+  rw [bind_ok ha] at h
+  rcases (kept_requireWrapped ctx.source s).cases with ⟨_, hb⟩ | ⟨e, hb⟩
+  rotate_left
+  · rw [bind_err hb] at h; cases h
+  rw [bind_ok hb, bind_ok (loadU64_eq _ _ _), bind_ok (loadU8_eq _ _ _)] at h
+  by_cases htag : (s.readU8 (ctx.ix + 9) != 0) = true
+  · simp only [htag, ↓reduceIte] at h
+    rw [bind_ok (loadU64_eq _ _ _)] at h
+    by_cases hc : s.readU64 (fieldPtr ctx.source TokenAccount.amount + 0) ≥ s.readU64 (ctx.ix + 10)
+    · rw [bind_ok (show SolanaM.require (decide (s.readU64 (fieldPtr ctx.source
+          TokenAccount.amount + 0) ≥ s.readU64 (ctx.ix + 10))) TokenError.insufficientFunds s =
+          .ok () s by simp only [SolanaM.require, decide_eq_true hc, ↓reduceIte]; rfl)] at h
+      exact UnwrapLamports.tail_conserves ctx _ _ s s' hprog hsrc hcase h
+    · rw [bind_err (show SolanaM.require (decide (s.readU64 (fieldPtr ctx.source
+          TokenAccount.amount + 0) ≥ s.readU64 (ctx.ix + 10))) TokenError.insufficientFunds s =
+          .err TokenError.insufficientFunds s by
+        simp only [SolanaM.require, decide_eq_false hc, Bool.false_eq_true, ↓reduceIte]; rfl)] at h
+      cases h
+  · simp only [htag, Bool.false_eq_true, ↓reduceIte] at h
+    exact UnwrapLamports.tail_conserves ctx _ _ s s' hprog hsrc hcase h
+
+namespace CloseAccount
+
+open Spec
+
+/-- **Closing creates no lamports**: those of the account all go to the destination,
+    and the account is left with none. -/
+theorem entrypoint_usual_conserves (input : Ptr) (s s' : SvmState)
+    (hin : input ≤ 0xFFFFFFFFFFFF0000) (h : Usual input s) (hok : entrypoint input s = .ok () s') :
+    lamports (source input) s' = 0 ∧
+    (lamports (source input) s').toNat + (lamports (destination input s) s').toNat =
+      (lamports (source input) s).toNat + (lamports (destination input s) s).toNat := by
+  rw [entrypoint_usual input s h] at hok
+  unfold outcome at hok
+  cases hr : refusal input s with
+  | some e => simp [hr] at hok
+  | none =>
+    simp only [hr] at hok
+    injection hok with _ hok
+    subst hok
+    -- What nothing refused: a token account, and a destination that does not wrap.
+    unfold refusal at hr
+    simp only [] at hr
+    have hlen : s.readU64 (source input + ABI.accDataLenOffset) = TokenAccount.size := by
+      by_cases h1 : source input = destination input s
+      · simp [h1] at hr
+      by_cases h2 : s.readU64 (source input + ABI.accDataLenOffset) ≠ TokenAccount.size
+      · simp [h1, h2] at hr
+      exact Decidable.not_not.mp h2
+    have hover : lamports (destination input s) s ≤
+        lamports (destination input s) s + lamports (source input) s := by
+      by_cases hw : lamports (destination input s) s + lamports (source input) s <
+          lamports (destination input s) s
+      · exfalso
+        repeat' (split at hr)
+        all_goals first | cases hr | simp_all
+      · exact UInt64.not_lt.mp hw
+    have hsrc : source input = input + 8 := rfl
+    have hdst : destination input s = input + 8 + 0x2908 := by
+      show input + 8 + accountStride (s.readU64 (input + 8 + ABI.accDataLenOffset)) = _
+      rw [← hsrc, hlen]
+      have : accountStride TokenAccount.size = 0x2908 := by decide
+      rw [this, hsrc]
+    unfold closed
+    simp only []
+    rw [hdst] at hover ⊢
+    unfold lamports lamportsPtr at hover ⊢
+    unfold AccountView.ownerPtr
+    rw [hsrc] at hover ⊢
+    simp only [ABI.accLamportsOffset, ABI.accOwnerOffset, ABI.accDataLenOffset] at hover ⊢
+    have d := fun (t : SvmState) (a b v : UInt64) (hab : a + 8 ≤ b ∨ b + 8 ≤ a)
+      (ha : a ≤ 0xFFFFFFFFFFFFFFF7) (hb : b ≤ 0xFFFFFFFFFFFFFFF7) =>
+      SvmState.readU64_writeU64_disjoint t a b v hab ha hb
+    refine ⟨?_, ?_⟩
+    · rw [d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide), SvmState.readU64_writeU64_same]
+    · rw [d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide), SvmState.readU64_writeU64_same,
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        d _ _ _ _ (by bv_decide) (by bv_decide) (by bv_decide),
+        SvmState.readU64_writeU64_same]
+      have key : ∀ x y : UInt64, x ≤ x + y → (x + y).toNat = x.toNat + y.toNat := by
+        intro x y hxy
+        rw [UInt64.le_iff_toNat_le, UInt64.toNat_add] at hxy
+        rw [UInt64.toNat_add]
+        have := x.toNat_lt; have := y.toNat_lt
+        omega
+      rw [key _ _ hover]
+      simp only [UInt64.toNat_zero, Nat.zero_add]
+      omega
+
+end CloseAccount
 
 end LeanToken

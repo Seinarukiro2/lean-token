@@ -98,6 +98,10 @@ the entrypoint does with every input: the error it fails with, in the order
   authorized the burn (`entrypoint_usual_mints`, `entrypoint_usual_burns`).
   Charging a delegate's allowance touches neither balances, supply nor lamports
   (`spent_reads`).
+- `CloseAccount`, `UnwrapLamports` and `WithdrawExcessLamports` create no
+  lamports: what leaves one account arrives at the other, and a closed account is
+  left with none (`entrypoint_usual_conserves` for `CloseAccount`, `process_conserves`
+  for the other two, on any accounts).
 
 **No approval, no write.** The converse holds for every input, not only the usual
 shape:
