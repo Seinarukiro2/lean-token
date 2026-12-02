@@ -193,6 +193,9 @@ abbrev selfFrameKnown : Known := { selfTransfer := true, sized := true }
     if !isUsual srcWord then requireInitialized srcWord initialized
     SolanaM.require (srcAmount >= ctx.amount) TokenError.insufficientFunds
   else
+    -- As in spl-token, the source is refused for its state before the destination
+    -- for its size.
+    if !known.sized && !isUsual srcWord then requireValidState srcWord.toUInt8
     let dstState ← loadState dst known.sized
     if !isUsual srcWord || dstState != initialized then
       requireInitialized srcWord dstState

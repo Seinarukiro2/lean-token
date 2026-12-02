@@ -156,7 +156,7 @@ theorem process_plain (input : Ptr) (s : SvmState) (h : Plain input s) :
     loadU16, storeU64, rawLoadU64, rawLoadU8, rawLoadU16, rawStoreU64,
     bne_iff_ne, ne_eq, beq_iff_eq, applied, balance, balancePtr, UInt64.add_zero,
     Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_or, Bool.false_or,
-    ↓reduceIte, hsrc, hdst, hdel, hcov, hgrow, m0, m1, m2, m3, o0, o1, o2, o3,
+    Bool.false_and, ↓reduceIte, hsrc, hdst, hdel, hcov, hgrow, m0, m1, m2, m3, o0, o1, o2, o3,
     decide_true, not_true_eq_false, ge_iff_le, beq_self_eq_true, bne_self_eq_false,
     show ¬ plainStateWord = nativeStateWord by decide]
 

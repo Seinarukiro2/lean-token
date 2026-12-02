@@ -29,7 +29,8 @@ abbrev known : Known := { selfTransfer := false, sized := false }
 /-- Why a transfer on the general path is refused before anything is written, if it
     is: the first of these, in the order `spl-token` reports them.
 
-    - The source or the destination is not 165 bytes long.
+    - The source is not 165 bytes long, or its state is not a valid one.
+    - The destination is not 165 bytes long.
     - Then as on a frame: the states, the funds and the mints.
     - The mint and decimals stated, if any were, are not the source's, or the mint
       is not 82 bytes long.
@@ -40,6 +41,7 @@ def refusal (a : Accounts) (check : Option MintCheck) (v : UInt64) (s : SvmState
   let src := a.source
   let dst := a.destination
   if s.readU64 (src + ABI.accDataLenOffset) ≠ TokenAccount.size then some Err.invalidAccountData
+  else if (invalidState (state src s)).isSome then invalidState (state src s)
   else if s.readU64 (dst + ABI.accDataLenOffset) ≠ TokenAccount.size then
     some Err.invalidAccountData
   else if ¬ (state src s = AccountState.initialized ∧ state dst s = AccountState.initialized) then
@@ -102,9 +104,11 @@ macro_rules
         AccountView.dataLen, bne_iff_ne, ne_eq, beq_iff_eq, UInt64.add_zero, readU16_toUInt8,
         ite_run, keyEq_eq, requireKeyEq_eq, Option.bind,
         Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_or, Bool.false_or,
+        Bool.false_and,
         Bool.or_true, Bool.or_false, Bool.or_self, ↓reduceIte, decide_true, decide_false,
         not_true_eq_false, not_false_eq_true, ge_iff_le, beq_self_eq_true, bne_self_eq_false,
-        decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', $hs,*]
+        decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', ite_self, Option.isSome,
+        $hs,*]
       try simp +decide [$hs,*]))
 
 /-- Checking the mint and decimals stated, with the size of the mint still to be
@@ -139,16 +143,16 @@ theorem process_general (a : Accounts) (check : Option MintCheck) (v : UInt64) (
   by_cases hls : s.readU64 (a.source + ABI.accDataLenOffset) = TokenAccount.size
   rotate_left
   · run_general [hls]
-  by_cases hld : s.readU64 (a.destination + ABI.accDataLenOffset) = TokenAccount.size
-  rotate_left
-  · run_general [hls, hld]
   by_cases hs : s.readU8 (fieldPtr a.source TokenAccount.state) = AccountState.initialized
   rotate_left
   · obtain ⟨hw1, hw2⟩ := word_ne_of_state_ne s _ hs
     by_cases hs0 :
         s.readU8 (fieldPtr a.source TokenAccount.state) = AccountState.uninitialized
-    · run_general [hls, hld, hs, hw1, hw2, hs0]
+    · run_general [hls, hs, hw1, hw2, hs0]
     by_cases hsle : s.readU8 (fieldPtr a.source TokenAccount.state) ≤ AccountState.frozen
+    rotate_left
+    · run_general [hls, hs, hw1, hw2, hs0, hsle]
+    by_cases hld : s.readU64 (a.destination + ABI.accDataLenOffset) = TokenAccount.size
     rotate_left
     · run_general [hls, hld, hs, hw1, hw2, hs0, hsle]
     by_cases hd0 :
@@ -158,6 +162,9 @@ theorem process_general (a : Accounts) (check : Option MintCheck) (v : UInt64) (
         s.readU8 (fieldPtr a.destination TokenAccount.state) ≤ AccountState.frozen
     · run_general [hls, hld, hs, hw1, hw2, hs0, hsle, hd0, hdle]
     · run_general [hls, hld, hs, hw1, hw2, hs0, hsle, hd0, hdle]
+  by_cases hld : s.readU64 (a.destination + ABI.accDataLenOffset) = TokenAccount.size
+  rotate_left
+  · run_general [hls, hld, hs]
   by_cases hd :
       s.readU8 (fieldPtr a.destination TokenAccount.state) = AccountState.initialized
   rotate_left
@@ -226,7 +233,10 @@ theorem process_general (a : Accounts) (check : Option MintCheck) (v : UInt64) (
       readU16_toUInt8, ite_run, requireKeyEq_eq, ite_self,
       Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.false_or, ↓reduceIte,
       decide_true, ge_iff_le, bne_self_eq_false,
-      Bool.or_eq_true, Bool.not_eq_true', hls, hld, hs, hd, hcov, hmint, hspend, hcheck]
+      Bool.or_eq_true, Bool.not_eq_true', hls, hld, hs, hd, hcov, hmint, hspend, hcheck,
+      bne_iff_ne, ne_eq, show AccountState.initialized ≠ AccountState.uninitialized by decide,
+      show AccountState.initialized ≤ AccountState.frozen by decide, not_false_eq_true,
+      not_true_eq_false, or_false]
     generalize charged a s = t
     unfold General.settled balance balancePtr
     by_cases hwrap :

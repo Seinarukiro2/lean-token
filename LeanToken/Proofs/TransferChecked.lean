@@ -179,6 +179,7 @@ macro_rules
         bne_iff_ne, ne_eq, beq_iff_eq, UInt64.add_zero, readU16_toUInt8, ite_run,
         keyEq_eq, requireKeyEq_eq, Option.bind,
         Bool.not_true, Bool.not_false, Bool.false_eq_true, Bool.true_or, Bool.false_or,
+        Bool.false_and,
         Bool.or_true, Bool.or_false, Bool.or_self, ↓reduceIte, decide_true, decide_false,
         not_true_eq_false, not_false_eq_true, ge_iff_le, beq_self_eq_true, bne_self_eq_false,
         decide_eq_true_eq, Bool.or_eq_true, Bool.not_eq_true', $hs,*]
@@ -186,6 +187,7 @@ macro_rules
 
 /-! ## Theorems -/
 
+set_option maxHeartbeats 400000 in
 /-- The instruction on located accounts does what `outcome` says. A mint that is
     checked is of the size of a mint: the frame that located it saw to that. -/
 theorem process_framed (a : Accounts) (check : Option MintCheck) (s : SvmState)
