@@ -138,7 +138,10 @@ every input with one account, whatever the account is: `InitializeImmutableOwner
 `GetAccountDataSize`, with the return data, and, on a stack with room for the rent
 they ask for, `SyncNative` without the rent sysvar and `InitializeMint2`.
 `entrypoint_two` does so for `InitializeMint` and `InitializeAccount3`, of every
-input with two accounts of which the second is not a duplicate.
+input with two accounts of which the second is not a duplicate; `entrypoint_three`
+for `InitializeAccount2` and `entrypoint_four` for `InitializeAccount`, of every
+input with that many accounts, none a duplicate, whose last, the rent sysvar, did
+not sign.
 
 On top of that:
 
@@ -200,7 +203,7 @@ shape:
   were passed and signed; and it does approve then, provided no account holding one
   of its keys was passed unsigned.
 
-**Not proved.** The outcome of the other nine instructions, and of `SyncNative`
+**Not proved.** The outcome of the other seven instructions, and of `SyncNative`
 passed the rent sysvar; for the instructions
 other than the two transfers, `MintTo` and `Burn`, of their unusual shapes (extra
 accounts, a multisig, of which only that it counts as a signature); a transfer to

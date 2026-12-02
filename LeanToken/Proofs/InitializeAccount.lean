@@ -1,4 +1,6 @@
 import LeanToken.Proofs.Two
+import LeanToken.Proofs.Unsigned
+import LeanToken.Proofs.Four
 import LeanToken.Proofs.Rent
 
 open LeanSVM
@@ -70,6 +72,18 @@ def outcome3 (account mint : AccountView) (ix : Ptr) (s : SvmState) : SvmStep Un
   | none => .err Err.unsupportedSysvar t
   | some minimum => settle account mint (ix + Data.owner) (ix + t.readU64 ix + 8) len minimum t
 
+/-- What initializing an account does when the rent comes from `rent`, an account
+    passed as the rent sysvar: it must be the sysvar, and nothing is written before
+    the account is. The owner is the key at `owner`, the program's id behind the
+    data at `ix`. -/
+def outcomeSysvar (account mint rent : AccountView) (owner ix : Ptr) (s : SvmState) :
+    SvmStep Unit :=
+  let len := s.readU64 (account + ABI.accDataLenOffset)
+  if ¬ IsRent s rent then .err Err.invalidArgument s
+  else match sysvarMinimum len rent s with
+    | none => .err Err.unsupportedSysvar s
+    | some minimum => settle account mint owner (ix + s.readU64 ix + 8) len minimum s
+
 end Spec
 
 open Spec
@@ -115,6 +129,88 @@ theorem process3_eq (account mint : AccountView) (ix : Ptr) (s : SvmState)
     generalize rentRead s = t
     generalize s.readU64 (account + ABI.accDataLenOffset) = len
     settle_cases account mint (ix + t.readU64 ix + 8) len minimum t
+
+/-- Initializing an account with the rent from an account and the program's id
+    behind the data does what `outcomeSysvar` says. -/
+theorem processSysvar_eq (account mint rent : AccountView) (owner ix : Ptr) (s : SvmState) :
+    process account mint owner (programIdAfter ix) (some rent) s =
+      outcomeSysvar account mint rent owner ix s := by
+  unfold process requireUninitialized requireOwnedByProgram requireValidMint programIdAfter
+  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
+    loadU8, loadU64, storeU8, storeU64, rawLoadU64, rawLoadU8, rawStoreU8, rawStoreU64,
+    AccountView.dataLen, AccountView.lamports, bne_iff_ne, ne_eq, beq_iff_eq, UInt64.add_zero,
+    ite_run, copyKey_eq, requireKeyEq_eq, keyIs_eq, decide_eq_true_eq, ge_iff_le]
+  unfold outcomeSysvar
+  rw [rentExemptMinimum_sysvar]
+  by_cases hrent : IsRent s rent
+  rotate_left
+  · simp [hrent]
+  cases hmin : sysvarMinimum (s.readU64 (account + ABI.accDataLenOffset)) rent s with
+  | none => simp only [hmin, hrent, not_true_eq_false, ↓reduceIte]
+  | some minimum =>
+    simp only [hmin, hrent, not_true_eq_false, ↓reduceIte]
+    unfold settle written IsNativeMint
+    simp only [UInt64.add_zero]
+    generalize s.readU64 (account + ABI.accDataLenOffset) = len
+    settle_cases account mint (ix + s.readU64 ix + 8) len minimum s
+
+/-- An `InitializeAccount2`: three accounts, the last two not duplicates and the
+    third, the rent sysvar, not a signer; its discriminator, and data that holds an
+    owner. It does what `outcomeSysvar` says, whatever the accounts are. -/
+theorem entrypoint_three (input : Ptr) (s : SvmState) (h : Three.Unsigned input s)
+    (hdisc : s.readU8 (Three.ix input s + 8) = discriminator2)
+    (hdata : ¬ s.readU64 (Three.ix input s) < Data.minLength) :
+    entrypoint input s =
+      outcomeSysvar (Three.first input) (Three.second input s) (Three.third input s)
+        (Three.ix input s + Data.owner) (Three.ix input s) s := by
+  have hproc := processSysvar_eq (Three.first input) (Three.second input s)
+    (Three.third input s) (Three.ix input s + Data.owner) (Three.ix input s) s
+  have hlen : Data.minLength ≤ s.readU64 (Three.ix input s) := UInt64.not_lt.mp hdata
+  have hone : (1 : UInt64) ≤ s.readU64 (Three.ix input s) :=
+    UInt64.le_trans (by decide) hlen
+  unfold entrypoint processThreeUnsigned discriminatorAt
+  simp +decide only [Bind.bind, SolanaM.bind, Input.numAccounts, rawLoadU64, rawLoadU8,
+    loadU64, loadU8, h.threeAccounts, Transfer.parseFrame_eq, h.notTransfer,
+    Three.parseThree_unsigned input s h, Three.parsed, ge_iff_le, hone, hdisc, ↓reduceIte,
+    UInt64.add_zero, Parsed.programId]
+  have hburn : (discriminator2 == Burn.discriminator) = false := by decide
+  have hself : (discriminator2 == discriminator2) = true := by decide
+  simp only [hburn, hself, Bool.false_and, Bool.true_and, Bool.false_eq_true,
+    ↓reduceIte, SolanaM.bind, rawLoadU64, decide_eq_true_eq, hlen]
+  exact hproc
+
+/-- Four accounts, located like three with one more behind them. -/
+def fourth (input : Ptr) (s : SvmState) : AccountView := Three.ix input s
+
+/-- Address of the instruction-data length, behind the fourth account. -/
+def ix4 (input : Ptr) (s : SvmState) : Ptr :=
+  fourth input s + accountStride (s.readU64 (fourth input s + ABI.accDataLenOffset))
+
+/-- An `InitializeAccount`: four accounts, none a duplicate and the fourth, the rent
+    sysvar, not a signer; not the usual `TransferChecked`; and its discriminator. It
+    does what `outcomeSysvar` says with the third account's address as the owner,
+    whatever the accounts are. -/
+theorem entrypoint_four (input : Ptr) (s : SvmState) (hfour : s.readU64 input = 4)
+    (hframe : ¬ Transfer.Spec.Checked.FrameOk input s)
+    (hsecond : s.readU8 (Three.second input s + ABI.accDupOffset) = ABI.nonDupMarker)
+    (hthird : s.readU8 (Three.third input s + ABI.accDupOffset) = ABI.nonDupMarker)
+    (hrent : s.readU16 (fourth input s + ABI.accDupOffset) = unsignedNonDupHeader)
+    (hdata : ¬ s.readU64 (ix4 input s) < 1)
+    (hdisc : s.readU8 (ix4 input s + 8) = discriminator) :
+    entrypoint input s =
+      outcomeSysvar (Three.first input) (Three.second input s) (fourth input s)
+        (AccountView.keyPtr (Three.third input s)) (ix4 input s) s := by
+  have hproc := processSysvar_eq (Three.first input) (Three.second input s) (fourth input s)
+    (AccountView.keyPtr (Three.third input s)) (ix4 input s) s
+  have hone : (1 : UInt64) ≤ s.readU64 (ix4 input s) := UInt64.not_lt.mp hdata
+  simp only [ix4, fourth, Three.ix, Three.third, Three.second, Three.first, ABI.accDupOffset,
+    UInt64.add_zero] at hsecond hthird hrent hone hdisc hproc ⊢
+  unfold entrypoint processFour parseFour processInitializeAccountDistinct discriminatorAt
+  simp +decide only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, Input.numAccounts,
+    rawLoadU64, rawLoadU8, rawLoadU16, loadU64, loadU8, loadU16, AccountView.dataLen, hfour,
+    Transfer.parseCheckedFrame_eq, hframe, hsecond, hthird, hrent, ge_iff_le, hone, hdisc,
+    ↓reduceIte, UInt64.add_zero, ABI.accDupOffset, bne_iff_ne, ne_eq, Parsed.programId]
+  exact hproc
 
 /-- An `InitializeAccount3`, two accounts of which the second is not a duplicate,
     its discriminator and data that holds an owner, on a stack with room for the
