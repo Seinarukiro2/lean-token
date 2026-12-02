@@ -2,6 +2,7 @@
 //! starting state and requires the same error, or the same resulting accounts and
 //! return data.
 
+mod fuzz;
 mod scenarios;
 mod state;
 
@@ -77,6 +78,17 @@ fn main() {
     let read = |path: &str| std::fs::read(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
     let lean_token = read("../build/lean_token.so");
     let p_token = read("reference/pinocchio_token_program.so");
+
+    // `fuzz <count> [seed]`: random cases instead of the scenarios.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("fuzz") {
+        let count = args.get(2).and_then(|n| n.parse().ok()).unwrap_or(100_000);
+        let seed = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(1);
+        let show = args.get(4).and_then(|n| n.parse().ok()).unwrap_or(3);
+        let only = args.get(5).map(String::as_str);
+        let differ = fuzz::run(count, seed, show, only, (LEAN_TOKEN_ID, &lean_token), (P_TOKEN_ID, &p_token));
+        std::process::exit(if differ > 0 { 1 } else { 0 });
+    }
 
     let mut unexpected = 0;
     for (group, scenarios) in scenarios::all() {

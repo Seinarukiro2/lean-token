@@ -1,15 +1,27 @@
 # lean-token
 
-An SPL Token program written in Lean 4, compiled to Solana sBPF v3 by
-[`lean-svm`](https://github.com/aeyakovenko/lean-svm), with its behaviour proved in
-Lean and checked against [`p-token`](https://github.com/solana-program/token) in
-LiteSVM.
+A model of [`p-token`](https://github.com/solana-program/token), the SPL Token
+program, written in Lean 4: the same instructions, accounts and errors, with its
+behaviour proved in Lean. It is not a replacement for `p-token`. It is something to
+state and prove properties of the token program against, and to test `p-token`
+against.
+
+The model runs: [`lean-svm`](https://github.com/aeyakovenko/lean-svm) compiles it to
+Solana sBPF v3, and it is compared with the `p-token` binary in LiteSVM on fixed
+scenarios and on random ones.
+
+What ties the model to `p-token` is testing, not proof: the theorems below are about
+the Lean program, and nothing here proves that `p-token`'s bytecode behaves the same.
 
 > **Status: early.** All twenty-eight instructions are implemented. Not audited.
 > The program is upgradeable: its author holds the upgrade authority until an audit,
 > and can replace it. Do not put into it what you cannot lose.
 
 ## On mainnet
+
+The model is deployed, to show that it runs under the real runtime, not to be
+used as a token program: wallets, explorers and other programs know `p-token`'s
+address, not this one.
 
 Program [`LeanysVzERLw5qxQQW9VBFPTgJ5syVdECkvY55pbjK9`](https://explorer.solana.com/address/LeanysVzERLw5qxQQW9VBFPTgJ5syVdECkvY55pbjK9),
 built from [`afcefdd`](https://github.com/Seinarukiro2/lean-token/tree/afcefdd239fd8b7a7e9db41a98af2e32c33a25c5):
@@ -79,6 +91,30 @@ of the 320 that succeed inside a `Batch`, in 145.
 **Intended difference.** `lean-token` rejects a transfer, mint or burn that would
 wrap a balance or the supply around `u64`. `p-token` lets those wrap, relying on the
 supply invariant to make such states unreachable.
+
+### Random cases
+
+`scripts/check.sh` also runs random instructions on random states through both
+programs ([`runner/src/fuzz.rs`](runner/src/fuzz.rs)): four wallets, two mints, four
+token accounts, a multisig and three empty accounts with random fields, and one
+instruction with accounts of the kind each place expects most of the time and
+anything else the rest of it. About 28% of the cases succeed. The cases follow from
+a seed, 500,000 of them on each run.
+
+In three million cases no instruction succeeded in one program and failed in the
+other, and none succeeded in both with different accounts or return data. They
+differ in which error they refuse with in one way: a wrapped-SOL account recorded
+as holding more than its lamports, which no chain can reach. `lean-token` refuses
+with `ArithmeticOverflow`; `p-token` subtracts unchecked and the runtime refuses
+the result. About 5 cases in a million.
+
+The random cases found one defect the scenarios had missed, since fixed: a
+`Transfer` or `TransferChecked` from an uninitialized account to something that is
+not a token account was refused for the destination, where `p-token` refuses it
+for the source.
+
+A case is one instruction. Sequences of instructions and `Batch` are not generated,
+and balances stay below 2^61.
 
 **Rent.** Only the exemption thresholds in use, 1.0 and 2.0, are supported.
 
@@ -192,9 +228,9 @@ Requires [`elan`](https://github.com/leanprover/elan) and Rust 1.97.1.
 ./scripts/check.sh
 ```
 
-This checks every proof, compiles `build/lean_token.so`, and runs each scenario
-against the `p-token` binary shipped with LiteSVM 0.18.2
-(`runner/reference/pinocchio_token_program.so`).
+This checks every proof, compiles `build/lean_token.so`, and runs each scenario and
+500,000 random cases (`FUZZ_CASES` for another number) against the `p-token` binary
+shipped with LiteSVM 0.18.2 (`runner/reference/pinocchio_token_program.so`).
 
 ## License
 
