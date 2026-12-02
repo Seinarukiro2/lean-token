@@ -131,7 +131,14 @@ what the entrypoint does with every input: the error it fails with, in the order
 `spl-token` reports it, or the state it leaves. These are `Transfer`,
 `TransferChecked`, `MintTo`, `MintToChecked`, `Burn`, `BurnChecked`, `Approve`,
 `ApproveChecked`, `Revoke`, `SetAuthority`, `FreezeAccount`, `ThawAccount` and
-`CloseAccount`. On top of that:
+`CloseAccount`.
+
+For three instructions that take one account, `entrypoint_one` states the same of
+every input with one account, whatever the account is: `InitializeImmutableOwner`,
+`GetAccountDataSize`, with the return data, and `SyncNative` without the rent
+sysvar, on a stack with room for the rent it asks for.
+
+On top of that:
 
 - a refused `Transfer` writes nothing (`entrypoint_refused`);
 - a `Transfer` or `TransferChecked` that succeeds, by the owner or a delegate,
@@ -191,7 +198,8 @@ shape:
   were passed and signed; and it does approve then, provided no account holding one
   of its keys was passed unsigned.
 
-**Not proved.** The outcome of the other fifteen instructions; for the instructions
+**Not proved.** The outcome of the other twelve instructions, and of `SyncNative`
+passed the rent sysvar; for the instructions
 other than the two transfers, `MintTo` and `Burn`, of their unusual shapes (extra
 accounts, a multisig, of which only that it counts as a signature); a transfer to
 the source itself on the general path; an account in two roles; and `Batch`. These

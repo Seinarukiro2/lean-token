@@ -9,6 +9,9 @@ import LeanToken.Proofs.ToggleState
 import LeanToken.Proofs.CloseAccount
 import LeanToken.Proofs.Revoke
 import LeanToken.Proofs.SetAuthority
+import LeanToken.Proofs.InitializeImmutableOwner
+import LeanToken.Proofs.GetAccountDataSize
+import LeanToken.Proofs.SyncNative
 import LeanToken.Proofs.TransferChecked
 import LeanToken.Proofs.Unsigned
 import LeanToken.Proofs.Multisig
