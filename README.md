@@ -133,10 +133,12 @@ what the entrypoint does with every input: the error it fails with, in the order
 `ApproveChecked`, `Revoke`, `SetAuthority`, `FreezeAccount`, `ThawAccount` and
 `CloseAccount`.
 
-For three instructions that take one account, `entrypoint_one` states the same of
+For the instructions that take one account, `entrypoint_one` states the same of
 every input with one account, whatever the account is: `InitializeImmutableOwner`,
-`GetAccountDataSize`, with the return data, and `SyncNative` without the rent
-sysvar, on a stack with room for the rent it asks for.
+`GetAccountDataSize`, with the return data, and, on a stack with room for the rent
+they ask for, `SyncNative` without the rent sysvar and `InitializeMint2`.
+`InitializeMint.entrypoint_two` does so for `InitializeMint`, of every input with
+two accounts of which the second is not a duplicate.
 
 On top of that:
 
@@ -198,7 +200,7 @@ shape:
   were passed and signed; and it does approve then, provided no account holding one
   of its keys was passed unsigned.
 
-**Not proved.** The outcome of the other twelve instructions, and of `SyncNative`
+**Not proved.** The outcome of the other ten instructions, and of `SyncNative`
 passed the rent sysvar; for the instructions
 other than the two transfers, `MintTo` and `Burn`, of their unusual shapes (extra
 accounts, a multisig, of which only that it counts as a signature); a transfer to
