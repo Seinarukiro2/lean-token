@@ -13,6 +13,7 @@ import LeanToken.Proofs.InitializeImmutableOwner
 import LeanToken.Proofs.GetAccountDataSize
 import LeanToken.Proofs.SyncNative
 import LeanToken.Proofs.InitializeMint
+import LeanToken.Proofs.InitializeAccount
 import LeanToken.Proofs.TransferChecked
 import LeanToken.Proofs.Unsigned
 import LeanToken.Proofs.Multisig
